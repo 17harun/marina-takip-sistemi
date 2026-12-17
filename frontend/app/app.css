@@ -106,6 +106,10 @@ input[type=range]{accent-color:var(--color-primary)}
 .camcard{display:block;text-decoration:none;color:inherit;transition:border-color .12s}
 .camcard:hover{border-color:var(--color-primary)}
 .camcard .thumb{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;background:var(--color-video)}
+.camcard .thumbnone{aspect-ratio:16/9;display:grid;place-content:center;gap:6px;padding:16px 22px;text-align:center;
+  background:var(--color-video);color:#C9D9E6;font-size:13px;line-height:1.5}
+.camcard .thumbnone b{color:#fff;font-size:14px;font-weight:600}
+.camcard .thumbnone code{font-size:12px;background:rgba(255,255,255,.12);padding:1px 5px;border-radius:4px}
 .camcard .b{padding:12px var(--space) 14px}
 .camcard .t{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px}
 .camcard .t .id{margin-left:auto;font-size:12px;font-weight:500;color:var(--color-text-2)}

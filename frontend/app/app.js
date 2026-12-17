@@ -682,7 +682,7 @@ async function viewHome() {
     <div class="col">
       <div class="cams">${CAMS.map(c => `
         <a class="card camcard" href="#/kamera/${esc(c.id)}">
-          <img class="thumb" src="${esc(thumbOf(c.id))}" data-still="${esc(thumbOf(c.id))}" data-live="${esc(homeLiveUrl(c.id))}" width="1920" height="1080" fetchpriority="high" alt="${esc(c.name)} canlı görüntü">
+          <img class="thumb" data-cam="${esc(c.id)}" src="${esc(thumbOf(c.id))}" data-still="${esc(thumbOf(c.id))}" data-live="${esc(homeLiveUrl(c.id))}" width="1920" height="1080" fetchpriority="high" alt="${esc(c.name)} canlı görüntü">
           <div class="b"><div class="t">${esc(c.name)}<span class="id">${esc(c.location || c.id)}</span></div>
             <div class="lcrow" data-lc="${esc(c.id)}">${lcBadge(lcOf(c.id))}</div>
             <div class="stats3" data-cs="${esc(c.id)}"><div><b class="dir-entry" data-k="entry">…</b><span>Giriş · <i class="rl"></i></span></div>
@@ -768,6 +768,25 @@ async function viewHome() {
   camImgs.forEach(i => {
     const go = () => { if (!document.hidden && document.body.contains(i) && !i.src.endsWith(i.dataset.live)) i.src = i.dataset.live; };
     if (i.complete) go(); else { i.addEventListener("load", go, {once: true}); i.addEventListener("error", go, {once: true}); }
+  });
+  // Görüntü gelmezse (kayıt cihazı tanımlı değil ya da ulaşılamıyor) kırık resim yerine açıklama gösterilir.
+  const noThumb = i => {
+    if (i.dataset.live && i.src.endsWith(i.dataset.live)) return;   // akış koptu: yukarıdaki işleyici anlık kareye döner
+    const cam = CAMS.find(c => c.id === i.dataset.cam) || {};
+    let n = i.nextElementSibling;
+    if (!n || !n.classList.contains("thumbnone")) { n = document.createElement("div"); n.className = "thumbnone"; i.after(n); }
+    n.innerHTML = cam.has_live || cam.has_archive
+      ? `<b>Görüntü alınamadı</b><span>Kayıt cihazına şu anda ulaşılamıyor.</span>`
+      : `<b>Görüntü kaynağı bağlı değil</b><span>Kayıt cihazını <code>backend/.env</code> dosyasında tanımlayın, ardından Yönetim › Kameralar'dan bu kameraya kanal seçin.</span>`;
+    i.style.display = "none";
+  };
+  document.querySelectorAll(".camcard img.thumb").forEach(i => {
+    i.addEventListener("error", () => noThumb(i));
+    i.addEventListener("load", () => {
+      i.style.display = "";
+      if (i.nextElementSibling && i.nextElementSibling.classList.contains("thumbnone")) i.nextElementSibling.remove();
+    });
+    if (i.complete && !i.naturalWidth) noThumb(i);
   });
 
   // Geçiş şeridi: tüm kameraların geçişleri tek şeritte (kamera = işaret şekli, renk = tür). Kendi süzgeci
