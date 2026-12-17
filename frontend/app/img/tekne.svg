@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 64" fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Boş ekranlar için: dalgada bir yelkenli (maske olarak kullanılır). -->
+  <path d="M48 6v36"/>
+  <path d="M50 9l18 30H50z"/>
+  <path d="M46 14L32 39h14z"/>
+  <path d="M26 44h44l-6 8H32z"/>
+  <path d="M6 56c6-4 12-4 18 0s12 4 18 0 12-4 18 0 12 4 18 0 8-3 12-1"/>
+</svg>

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liman-vision"
+version = "0.1.0"
+description = "Yat limanı deniz aracı giriş-çıkış takibi: görüntü işleme modülü"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Tespit ve takip için (PyTorch dahil, büyük kurulum).
+detect = [
+    "ultralytics>=8.3",
+    "opencv-python>=4.9",
+    # Ultralytics ByteTrack/BoT-SORT izleyicisi için gerekli; ultralytics bunu bağımlılık olarak getirmez.
+    "lap>=0.5.12",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+liman = "liman_vision.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

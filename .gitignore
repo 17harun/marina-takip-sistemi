@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Ortam
+.env
+
+# Veri ve model dosyaları (repoya girmez)
+data/videos/
+data/frames/
+data/snapshots/
+data/outputs/
+models/*.pt
+models/*.onnx
+runs/
+
+# Node
+node_modules/
+.next/
+
+# İşletim sistemi / editör
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+data/review/
+frontend/prototip/ornek/
+frontend/prototip/data.js
+backend/.env
+data/liman_dev.db*
+data/liman_egitim_dev.db*
+data/media/
+data/datasets/
+backend/.dev_kullanici
+data/gunluk/
+data/yedek/
+data/egitim_calismalari/
+tasima/*.dump
+
+# Yerel
+yedek/
+*.lnk

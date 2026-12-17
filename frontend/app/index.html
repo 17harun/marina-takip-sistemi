@@ -1,0 +1,34 @@
+﻿<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Yat limanı kamera geçiş takip sistemi: tekne giriş ve çıkış sayımları, canlı kamera görüntüsü ve doğrulama paneli.">
+<title>Marina Takip Sistemi</title>
+<link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css?v=122">
+</head>
+<body>
+<script src="/static/theme.js?v=84"></script>
+<div class="layout">
+  <aside id="top" class="side" aria-label="Ana menü">
+    <button id="sideToggle" class="sidetgl" type="button" aria-controls="top"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+    <a class="brand" href="#/" aria-label="Marina Takip Sistemi, ana sayfa">
+      <span>Marina Takip Sistemi</span></a>
+    <nav id="nav"></nav>
+    <div class="waveback" aria-hidden="true"></div>
+    <div class="themerow"><button id="theme" class="themetgl" type="button" role="switch" aria-label="Koyu tema"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6z"/></svg></button><span id="themeLbl"></span></div>
+    <div class="user"><a href="#/parola" id="who"></a><button id="logout" type="button">Çıkış</button></div>
+  </aside>
+  <div class="content">
+    <div class="seabg" aria-hidden="true"></div>
+    <div class="warnbar hidden" id="warnbar" role="alert">Varsayılan ya da zayıf bir parola kullanıyorsunuz. Güvenlik için parolanızı değiştirin. <a href="#/parola">Parolayı değiştir</a></div>
+    <main id="view"></main>
+  </div>
+</div>
+<div class="tip" id="tip"></div>
+<div class="toast" id="toast" role="status"></div>
+<script src="/static/app.js?v=131"></script>
+</body>
+</html>

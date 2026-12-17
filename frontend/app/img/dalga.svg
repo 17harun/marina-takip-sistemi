@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 180" preserveAspectRatio="none">
+  <!-- Üç katman deniz dalgası; maske olarak kullanılır, renk temadan gelir. Uçlar aynı yükseklikte: yan yana tekrar eder. -->
+  <path fill="#000" fill-opacity=".28" d="M0 70 C 140 40, 260 40, 400 66 S 660 100, 800 72 S 1060 34, 1200 60 S 1460 98, 1600 70 V180 H0 Z"/>
+  <path fill="#000" fill-opacity=".45" d="M0 104 C 180 82, 300 84, 450 102 S 720 128, 880 106 S 1150 78, 1320 98 S 1500 120, 1600 104 V180 H0 Z"/>
+  <path fill="#000" fill-opacity=".75" d="M0 138 C 200 124, 330 126, 520 140 S 820 158, 1000 142 S 1300 120, 1460 136 S 1560 146, 1600 138 V180 H0 Z"/>
+</svg>

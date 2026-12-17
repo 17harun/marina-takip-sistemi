@@ -1,0 +1,70 @@
+{
+  "model": "models/tur-v4.pt",
+  "taban": "yolo11s-cls",
+  "veri": "tur_v2",
+  "imgsz": 224,
+  "hazirlik": "kare",
+  "ayarlar": {
+    "tur": 50,
+    "sabir": 15,
+    "optimizer": "AdamW",
+    "lr0": 0.0005,
+    "cos_lr": true,
+    "warmup_epochs": 3,
+    "hsv_h": 0.02,
+    "hsv_s": 0.6,
+    "hsv_v": 0.5,
+    "scale": 0.4,
+    "degrees": 5,
+    "translate": 0.1,
+    "erasing": 0.3
+  },
+  "siniflar": {
+    "0": "kano_sup",
+    "1": "motoryat",
+    "2": "sisme_bot",
+    "3": "yelkenli"
+  },
+  "egitim_sayilari": {
+    "kano_sup": 302,
+    "motoryat": 480,
+    "sisme_bot": 1051,
+    "yelkenli": 134
+  },
+  "dogrulama_sayilari": {
+    "kano_sup": 41,
+    "motoryat": 54,
+    "sisme_bot": 86,
+    "yelkenli": 15
+  },
+  "test_gunleri": [],
+  "test_gunu": "gün bazlı 5 parçalı çapraz doğrulama (36 gün)",
+  "test_dogruluk": 0.9801,
+  "test_adet": 2163,
+  "sinif_dogruluk": {
+    "kano_sup": 0.9942,
+    "motoryat": 0.9719,
+    "sisme_bot": 0.9894,
+    "yelkenli": 0.906
+  },
+  "sinif_adet": {
+    "kano_sup": 343,
+    "motoryat": 534,
+    "sisme_bot": 1137,
+    "yelkenli": 149
+  },
+  "karisiklik": {
+    "yelkenli->motoryat": 14,
+    "motoryat->yelkenli": 13,
+    "sisme_bot->motoryat": 6,
+    "sisme_bot->kano_sup": 5,
+    "kano_sup->sisme_bot": 2,
+    "sisme_bot->yelkenli": 1,
+    "motoryat->kano_sup": 1,
+    "motoryat->sisme_bot": 1
+  },
+  "guven": {
+    "adet": 2108,
+    "yanlis": 24
+  }
+}

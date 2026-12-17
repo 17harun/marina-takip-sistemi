@@ -1,0 +1,123 @@
+# Kamera ve sanal çizgi yapılandırması
+#
+# Koordinatlar piksel cinsindendir ve videonun ORİJİNAL çözünürlüğüne göredir.
+# Çizgileri yerleştirmek için:
+#   python vision/scripts/draw_lines.py --video data/videos/kamera1.mp4 --camera kamera1
+# komutuyla bir referans kare alıp çizgileri onun üzerinde kontrol edin.
+#
+# entry_order: Hangi geçiş sırasının GİRİŞ sayılacağı.
+#   "AB" -> önce A sonra B = giriş, önce B sonra A = çıkış
+#   "BA" -> tersi
+# Limanın gerçek coğrafi yönüne göre her kamera için ayrı belirlenir.
+
+defaults:
+  # Çizgilere göre hangi noktanın değerlendirileceği:
+  #   bottom_center = kutunun alt orta noktası (su hattına en yakın, önerilen)
+  #   center        = kutunun merkezi
+  anchor: bottom_center
+  # Çizginin iki yanındaki tolerans bandı (piksel). Merkez nokta bu bant içinde
+  # titrerse geçiş sayılmaz.
+  hysteresis_px: 8
+  # İlk çizgi geçildikten sonra ikinci çizgi için beklenecek en uzun süre (sn).
+  pending_timeout_s: 180
+  # Aynı takip numarası için iki olay arasındaki en kısa süre (sn).
+  event_cooldown_s: 10
+  # Takip numarası değişirse bekleyen geçişin yeni numaraya aktarılması:
+  # 13.11.2026 ayar denemesi (Kamera 1, 2 x 45 dk): hızlı teknelerde parçalar 3-8 sn
+  # arayla ve 150 pikselden uzakta yeniden beliriyordu.
+  handover_window_s: 8     # kaybolan iz bu süre içinde yeniden bulunursa
+  handover_max_dist_px: 300  # ve en fazla bu kadar uzakta belirirse
+  # Bir izin geçiş üretebilmesi için en az kaç karede görülmesi gerektiği.
+  min_track_frames: 5
+  # Tespit için en düşük güven skoru.
+  min_confidence: 0.30
+  # Aynı tekneye düşen iki kutu çift sayılmasın: bu süre (sn) içinde aynı yönde
+  # olay üreten ve kutuları en az bu oranda örtüşen ikinci iz yok sayılır.
+  duplicate_window_s: 3
+  duplicate_overlap: 0.3
+  # İz birleştirme: ilk çizgiyi geçip çizgilerin arasında kaybolan iz bu kadar saniye
+  # saklanır; arada doğan yeni iz ikinci çizgiyi geçerse tek geçiş sayılır. 0 = kapalı.
+  stitch_window_s: 60
+  # Görülmeyen çizgi geçişi (16.12.2026; gece kaçan geçişler, ölçümler: 2897 -> 186 px, 3000 -> 44 px)
+  infer_born_px: 220   # çizgilerin arasında, diğer çizgiye bu kadar yakın doğup ikinci çizgiyi geçen iz
+  infer_lost_px: 150   # ilk çizgiyi geçip ikinci çizgiye bu kadar yakında, ona doğru ilerlerken kaybolan iz
+  infer_min_speed: 15  # kayıp iz: çizgiye yaklaşma hızı en az (piksel/sn)
+  # Çıkarımlı olay, başka izin aynı yöndeki olayına bu kadar sn yakınsa çift sayılır
+  # (16.12.2026 arşiv testi: 12-20 sn aynı sonucu veriyor, 30+ sn yakın geçen tekneleri yutuyor).
+  infer_duplicate_window_s: 15
+
+cameras:
+  - id: kamera1
+    name: "Kamera 1"
+    # Kayıtlı video veya canlı akış: dosya yolu ya da rtsp://...
+    source: data/videos/kamera1.mp4
+    # Görüntüdeki saat damgasından: 11/10/2026, 3 sa 5 dk, 1920x1080 @ 15 FPS
+    recording_start: "2026-10-11T10:50:53"
+    # Sağdan sola geçiş = GİRİŞ. A sağda, B solda -> önce A sonra B = giriş.
+    entry_order: AB
+    # Rota taramasına göre (89 hareketli iz): trafik açık suda yatay akıyor.
+    # Çizgiler iskelenin ve yanaşık teknenin üstünde biter; iskeleye
+    # yanaşan/ayrılan tekneler çizgi parçasının dışından geçtiği için sayılmaz.
+    line_a: [[1300, 150], [1300, 600]]
+    line_b: [[600, 150], [600, 640]]
+    # İskele, kablo makarası ve ön plan: hazır model burada sık yanlış tespit yapıyor.
+    ignore_zones:
+      - [[0, 820], [800, 780], [1050, 735], [1780, 640], [1920, 640], [1920, 1080], [0, 1080]]
+    # Modele yalnızca açık su verilir (iskele ve ön plan dışarıda): daha hızlı,
+    # uzak tekneler daha iri. Çizgiler y 150-640 arasında.
+    roi: [0, 90, 1920, 710]
+
+  - id: kamera2
+    name: "Kamera 2"
+    source: data/videos/kamera2.mp4
+    # Görüntüdeki saat damgasından: 30/10/2026, 2 sa 5 dk, 1920x1080 @ 10 FPS
+    recording_start: "2026-10-30T13:10:26"
+    # Üstteki açık su kanalı sayılır; sağdan sola geçiş = GİRİŞ (A sağda, B solda).
+    # Alttaki kiralık bot iskelesinden çıkıp dönen botlar sayılmaz: çizgiler
+    # iskele rotalarının üstünde biter, iskele bölgesi yok sayılır.
+    entry_order: AB
+    line_a: [[1450, 100], [1450, 620]]
+    line_b: [[700, 80], [700, 420]]
+    ignore_zones:
+      - [[0, 860], [400, 840], [1000, 760], [1920, 640], [1920, 1080], [0, 1080]]
+    # Kanal ve iskele çıkışı; alttaki bağlı botlar dışarıda. Çizgiler y 80-620 arasında.
+    roi: [0, 40, 1920, 680]
+
+# İz takibi (vision/src/liman_vision/tracking.py). Takipçiye det_conf'tan güçlü tüm
+# tespitler verilir; zayıf tespitler (dalga, yansıma, uzaklık) izi korur. Geçiş sayımı
+# için güven eşiği yine defaults.min_confidence'tır.
+# 13.11.2026 ayar denemesi, Kamera 1 11:38-12:23 (doğrulanmış 20 geçiş):
+#   eski ayar (model.track, conf 0.30, ByteTrack) 16/20; bu ayar 20/20, yanlış kayıt 0.
+#   Görülmemiş 12:43-13:28 kesitinde eskiye göre 3 gerçek geçiş fazla, yanlış kayıt 0.
+tracking:
+  tracker_type: botsort     # bytetrack | botsort (görünüş eşleştirmesi kapalı, kamera hareketi telafisi yok)
+  det_conf: 0.1             # takipçiye giden en düşük tespit güveni
+  lost_s: 4.0               # kaybolan iz kaç saniye bekletilir
+  # Ultralytics ayarları da buraya yazılabilir: track_high_thresh, track_low_thresh,
+  # new_track_thresh, match_thresh, fuse_score
+
+# Model sınıf adı -> sistemdeki deniz aracı sınıfı.
+# Hazır COCO modelinde yalnızca "boat" vardır; Faz 2'deki ince ayarlı model
+# gelene kadar tüm tespitler "bilinmiyor" olarak işaretlenir.
+class_map:
+  boat: bilinmiyor
+  # İnce ayarlı model sınıfları (Faz 2):
+  yat: yat
+  tekne: tekne
+  bot: bot
+  kano: kano
+  jetski: jetski
+  diger: diger
+
+model:
+  # Faz 1 için hazır model. Faz 2'de models/liman-v1.pt gibi ince ayarlı model.
+  weights: models/yolo11s.pt
+  tracker: bytetrack.yaml
+  # İşlenecek kare hızı (FPS). 0 = videonun tüm kareleri.
+  # 13.11.2026 ölçümü: 10 kare/sn'de uzak küçük teknelerin izi daha sık koptu.
+  # Referans liste ile ölçülene kadar tüm kareler işleniyor (Kamera 1: 15, Kamera 2: 10).
+  process_fps: 15
+  device: 0   # GPU 0; işlemci için "cpu"
+  imgsz: 1280
+  # FP16; TensorRT motoruyla anlamlı (bkz. liman export).
+  half: false
