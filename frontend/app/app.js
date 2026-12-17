@@ -881,6 +881,8 @@ function camMark(i, x, y, r, fill, stroke) {
   }
 }
 // Ana sayfa kamera kartının canlı akışı: yetki varsa ve kaynak canlıysa /canli/<id>, yoksa "" (anlık kare kalır).
+// Kaynak türünün kısa adı (izleme ekranı köşesi).
+const SRC_SHORT = {luxriot: "Luxriot", hikvision: "Hikvision", dahua: "Dahua", onvif: "ONVIF", rtsp: "RTSP"};
 const homeLiveUrl = id => can("canli") ? ((CAMS.find(x => x.id === id) || {}).live_url || "") : "";
 
 // ============================================================ geçiş takibi
@@ -1452,10 +1454,10 @@ async function viewCamera(camId, focusId) {
         <div class="player">
           <video id="vid" muted playsinline preload="metadata"></video>
           <svg id="ov" viewBox="0 0 ${cam.width} ${cam.height}" preserveAspectRatio="xMidYMid meet"></svg>
-          <span class="src">${cam.live ? "Canlı" : cam.source_kind === "luxriot" ? "Luxriot" : "Kayıt"}</span><span class="clock" id="clock">--:--:--</span>
+          <span class="src">${cam.live ? "Canlı" : SRC_SHORT[cam.source_kind] || "Kayıt"}</span><span class="clock" id="clock">--:--:--</span>
         </div>
         <div class="ctl">
-          ${!cam.playback && cam.source_kind === "luxriot" ? `<button class="btn" id="liveBtn" type="button" title="Canlı görüntüye dön ( L )">● Canlı</button>` : ""}<button class="btn" id="play">Oynat</button>
+          ${!cam.playback && cam.has_live ? `<button class="btn" id="liveBtn" type="button" title="Canlı görüntüye dön ( L )">● Canlı</button>` : ""}<button class="btn" id="play">Oynat</button>
           <button class="btn" data-skip="-30">−30 sn</button><button class="btn" data-skip="30">+30 sn</button>
           <button class="btn" id="prevEv" title="Önceki geçiş ( [ )">◀ Geçiş</button><button class="btn" id="nextEv" title="Sonraki geçiş ( ] )">Geçiş ▶</button>
           <span class="t" id="tInfo"></span>
@@ -1484,7 +1486,7 @@ async function viewCamera(camId, focusId) {
   </form></dialog>`;
 
   // Kayıt cihazı (Luxriot): tarayıcıda oynatma yok. Şerit günün 00:00–24:00 aralığını, liste günün kayıtlarını gösterir.
-  const stillMode = !cam.playback && cam.source_kind === "luxriot";
+  const stillMode = !cam.playback && cam.has_live;   // kayıt cihazı: canlı akış + (varsa) arşiv oynatma
   const dayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
   const cF = stillMode ? new Filter("kamera-gun-" + camId, {preset: "bugun"}) : new Filter("kamera-" + camId);
   let items = await GET(`/api/gecisler?limit=5000&${cF.qs({cam: camId, noDir: true})}`);
@@ -2089,6 +2091,7 @@ function cameraDlg(cam, startMode = "lines") {
     d.setAttribute("aria-labelledby", "camdlgT");
     d.innerHTML = `<form novalidate><b id="camdlgT">${adding ? "Kamera ekle" : `${esc(cam.name)}: çizgiler ve kör bölgeler`}</b>
       ${adding ? `<div class="camdlg-f">
+        <label data-cihaz hidden>Kayıt cihazı<select name="cihaz"></select></label>
         <label>Kayıt cihazı kanalı<select name="kanal"><option value="">Kanallar yükleniyor…</option></select></label>
         <label>Kamera adı<input type="text" name="name" maxlength="60" autocomplete="off"></label>
         <label>Konum (isteğe bağlı)<input type="text" name="location" maxlength="128" autocomplete="off" placeholder="ör. Mendirek yat girişi"></label></div>` : ""}
@@ -2208,13 +2211,27 @@ function cameraDlg(cam, startMode = "lines") {
       } catch (x) { if (my === seq) ph.textContent = `Görüntü alınamadı: ${x.message}`; return false; }
     };
     if (adding) {
-      const sel = f.elements.kanal, nm = f.elements.name;
-      GET("/api/kameralar/kaynaklar").then(list => {
-        const free = list.filter(c => !c.camera_active);
-        sel.innerHTML = `<option value="">${free.length ? "Kanal seçin" : "Boşta kanal yok"}</option>` + list.map(c =>
-          `<option value="${c.id}" data-title="${esc(c.title)}" ${c.camera_active ? "disabled" : ""}>${esc(c.title)} (kanal ${c.id})${
-            c.camera_active ? ` · ${esc(c.camera_name)} kamerasında` : c.camera ? ` · kaldırılan ${esc(c.camera_name)}` : ""}</option>`).join("");
-      }).catch(x => { sel.innerHTML = `<option value="">Kanal listesi alınamadı</option>`; err.textContent = x.message; });
+      const sel = f.elements.kanal, nm = f.elements.name, dev = f.elements.cihaz;
+      const cihaz = () => dev.value || "luxriot";
+      const loadChannels = () => {
+        sel.innerHTML = `<option value="">Kanallar yükleniyor…</option>`; err.textContent = "";
+        const c0 = cihaz();
+        GET(`/api/kameralar/kaynaklar?cihaz=${encodeURIComponent(c0)}`).then(list => {
+          if (c0 !== cihaz()) return;   // bu arada başka cihaz seçildi
+          const free = list.filter(c => !c.camera_active);
+          sel.innerHTML = `<option value="">${free.length ? "Kanal seçin" : "Boşta kanal yok"}</option>` + list.map(c =>
+            `<option value="${esc(String(c.id))}" data-title="${esc(c.title)}" ${c.camera_active ? "disabled" : ""}>${esc(c.title)} (kanal ${esc(String(c.id))})${
+              c.camera_active ? ` · ${esc(c.camera_name)} kamerasında` : c.camera ? ` · kaldırılan ${esc(c.camera_name)}` : ""}</option>`).join("");
+        }).catch(x => { sel.innerHTML = `<option value="">Kanal listesi alınamadı</option>`; err.textContent = x.message; });
+      };
+      // Birden çok kayıt cihazı tanımlıysa (backend/.env) cihaz seçilir; yalnızca Luxriot varsa seçim gizli kalır.
+      GET("/api/kameralar/cihazlar").then(list => {
+        const ok = list.filter(c => !c.hata);
+        dev.innerHTML = ok.map(c => `<option value="${esc(c.ad)}">${esc(c.ad)} · ${esc(c.baslik)}${c.arsiv_var ? "" : " (arşivsiz: geçiş karesi saklanır)"}</option>`).join("");
+        q("[data-cihaz]").hidden = ok.length <= 1 && (!ok.length || ok[0].ad === "luxriot");
+        loadChannels();
+      }).catch(() => loadChannels());
+      dev.addEventListener("change", () => { seq++; loadChannels(); });
       sel.addEventListener("change", () => {
         if (!sel.value) return;
         if (!nm.value.trim() || nm.dataset.auto === "1") {   // ad boşsa kanal adından öner
@@ -2223,7 +2240,7 @@ function cameraDlg(cam, startMode = "lines") {
             .replace(/(^|\s)\S/g, m => m.toUpperCase()).slice(0, 60);
           nm.dataset.auto = "1";
         }
-        load(`/api/kameralar/kaynaklar/${sel.value}/kare?genislik=1280`);
+        load(`/api/kameralar/kaynaklar/${encodeURIComponent(sel.value)}/kare?genislik=1280&cihaz=${encodeURIComponent(cihaz())}`);
       });
       nm.addEventListener("input", () => { nm.dataset.auto = "0"; });
     } else {
@@ -2248,7 +2265,9 @@ function cameraDlg(cam, startMode = "lines") {
       const lines = {line_a: state.a, line_b: state.b, entry_order: state.order};
       try {
         if (adding) {
-          result = await POST("/api/kameralar", {...lines, blind_zones: zones, kanal: +f.elements.kanal.value,
+          result = await POST("/api/kameralar", {...lines, blind_zones: zones,
+                                                 kanal: /^\d+$/.test(f.elements.kanal.value) ? +f.elements.kanal.value : f.elements.kanal.value,
+                                                 cihaz: f.elements.cihaz.value || "luxriot",
                                                  name: f.elements.name.value.trim(), location: f.elements.location.value.trim()});
         } else {   // yalnızca değişen kısım gönderilir
           const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);

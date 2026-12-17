@@ -42,8 +42,12 @@ tutulur: kamera, saat (saniye altı), yön, tür, çerçeve, kimin doğruladığ
 | Kaynak (`cameras.source`) | Durum |
 | --- | --- |
 | dosya yolu | Kayıtlı video (geliştirme). Oynatma ve kare çekme çalışır. |
-| `rtsp://...` | Kameranın canlı akışı. Geçmiş kare alınamaz. |
-| `luxriot://...` | Luxriot EVO kayıt cihazı. Arşivden okuma, API belgesi ve erişim gelince eklenecek. |
+| `luxriot://<kanal>` | Luxriot EVO kayıt cihazı (`LUXRIOT_*` ayarları). Canlı sayım, arşivden kare ve oynatma. |
+| `kayit://<cihaz>/<kanal>` | `.env`'de `KAYIT_<CIHAZ>_*` ile tanımlı cihaz: Luxriot, Hikvision, Dahua, ONVIF, RTSP (`liman_api/kayit/`). |
+| `rtsp://...` | Kimliksiz doğrudan akış (eski biçim). Canlı sayım; arşiv yok, geçiş karesi saklanır. |
+
+Arşivi olmayan kaynaklarda (ONVIF, RTSP) geçiş anının karesi `data/media/gecis/` altına yazılır ve 30 gün
+sonra silinir; ayrıntı kök README'deki "Desteklenen kayıt sistemleri" bölümünde.
 
 - Bir geçiş **etiketlendiğinde** o anın tek karesi eğitim için saklanır (`data/media/egitim/`), çünkü
   kayıt cihazı eski görüntüyü birkaç hafta sonra siler. Etiket geri alınırsa kare de silinir.

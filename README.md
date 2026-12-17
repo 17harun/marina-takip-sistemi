@@ -71,6 +71,28 @@ Sunucu (FastAPI), iki PostgreSQL veritabanı (işletim + eğitim veri seti), otu
 kurulum ve kullanım için [backend/README.md](backend/README.md). Arayüz `frontend/app/` altında;
 açılışta ana sayfa, kamera ekranında video + zaman şeridi + doğrulama, yönetici için çizgi düzenleme.
 
+## Desteklenen kayıt sistemleri
+
+Kameralara bir kayıt cihazı (NVR/VMS) ya da doğrudan kameranın akışı üzerinden bağlanılır. Cihazlar
+`backend/.env` dosyasında ad verilerek tanımlanır (örnekler `backend/.env.example`'da); parolalar yalnızca
+orada durur. Panelde **Yönetim > Kameralar > Kamera ekle** penceresinde cihaz ve kanal seçilir.
+
+| Tür (`KAYIT_<AD>_TUR`) | Canlı sayım | Geçmiş kare / arşiv oynatma | Kanal listesi | Durum |
+| --- | --- | --- | --- | --- |
+| `luxriot` (Luxriot EVO) | var | var (kare kare saatli) | cihazdan | sahada kullanılıyor |
+| `hikvision` | var (RTSP) | var (RTSP oynatma, saat yaklaşık) | ISAPI | gerçek cihazla denenmedi |
+| `dahua` | var (RTSP) | var (RTSP oynatma, saat yaklaşık) | HTTP CGI | gerçek cihazla denenmedi |
+| `onvif` | var (Profile S) | yok: geçiş karesi saklanır | akış profilleri | gerçek cihazla denenmedi |
+| `rtsp` (doğrudan akış) | var | yok: geçiş karesi saklanır | ayardan | yerel testlerle denendi |
+
+- **Arşivi olmayan kaynaklar** (ONVIF, doğrudan RTSP): sayım sırasında her geçişin karesi
+  `data/media/gecis/<kamera>/<gün>/` altına JPEG olarak yazılır; soru kartı, etiketleme ve Telegram bu kareyi
+  kullanır. Diğer veriler gibi 30 gün sonra silinir. Geçmişi oynatma bu kaynaklarda yoktur.
+- **Hikvision/Dahua arşivi** RTSP ile gerçek hızda oynatılır ve kare saatleri oynatmanın başlangıcından
+  hesaplanır; bu yüzden canlı sayımda arşive göre saat hizalaması yalnızca Luxriot'ta yapılır.
+- Yeni bir sistem eklemek için `backend/liman_api/kayit/temel.py` içindeki `Kaydedici` arayüzünü uygulayan
+  bir sürücü yazıp `_suruculer()` listesine eklemek yeterlidir.
+
 ## Testler
 
 ```bash

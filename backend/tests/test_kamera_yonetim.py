@@ -165,3 +165,50 @@ def test_blind_zones(env, lux):
     assert cam.ignore_zones == [[(0.0, 800.0), (1920.0, 640.0), (1920.0, 1080.0), (0.0, 1080.0)]]
     client.delete(f"/api/kameralar/{cid}", headers=H)
     assert client.put(f"/api/kameralar/{cid}/kor-bolgeler", json={"zones": []}, headers=H).status_code == 404
+
+
+def test_rtsp_cihazindan_kamera_ekleme(env, monkeypatch):  # noqa: F811
+    """.env'de tanımlı arşivsiz bir cihaz (RTSP): liste, canlı akıştan önizleme, ekleme ve kanal çakışması."""
+    import numpy as np
+
+    from liman_api import kamera_api
+    from liman_api.kayit.rtsp_surucu import RtspKaydedici
+
+    monkeypatch.setenv("KAYIT_KAPI_TUR", "rtsp")
+    monkeypatch.setenv("KAYIT_KAPI_URL", "rtsp://10.0.0.9/ch{kanal}")
+    monkeypatch.setenv("KAYIT_KAPI_KANALLAR", "1,2")
+    monkeypatch.setenv("KAYIT_KAPI_PAROLA", "cokgizli")
+
+    class Cap:
+        def read(self):
+            return True, np.zeros((720, 1280, 3), np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(RtspKaydedici, "canli_ac", lambda self, kanal: Cap())
+    client, db = env
+    login(client, "yonetici1")
+    devs = {d["ad"]: d for d in client.get("/api/kameralar/cihazlar").json()}
+    assert devs["kapi"]["tur"] == "rtsp" and devs["kapi"]["arsiv_var"] is False
+    assert "cokgizli" not in client.get("/api/kameralar/cihazlar").text
+    assert [c["id"] for c in client.get("/api/kameralar/kaynaklar?cihaz=kapi").json()] == ["1", "2"]
+    r = client.get("/api/kameralar/kaynaklar/2/kare?cihaz=kapi&genislik=640")
+    assert r.status_code == 200 and r.headers["x-kare-genislik"] == "1280"
+    assert client.get("/api/kameralar/kaynaklar?cihaz=yok").status_code == 404
+    body = {**NEW, "line_a": [[900, 100], [900, 600]], "line_b": [[300, 100], [300, 600]], "cihaz": "kapi", "kanal": 2}
+    r = client.post("/api/kameralar", json=body, headers=H)
+    assert r.status_code == 201, r.text
+    cam = r.json()
+    from liman_api import sources
+    from liman_api.kayit import kaynak_coz
+    from liman_api.models import Camera
+    with db.ops() as s:
+        assert s.get(Camera, cam["id"]).source == "kayit://kapi/2"
+    src = sources.KayitKaynagi(*kaynak_coz("kayit://kapi/2"), 0.0, cam["id"])   # env fikstürü source_for'u değiştirir
+    assert (src.has_live, src.has_archive, src.title) == (True, False, "RTSP akışı")
+    src = {c["id"]: c for c in client.get("/api/kameralar/kaynaklar?cihaz=kapi").json()}
+    assert src["2"]["camera"] == cam["id"] and src["1"]["camera"] is None
+    r = client.post("/api/kameralar", json={**body, "name": "Başka"}, headers=H)
+    assert r.status_code == 409
+    assert client.post("/api/kameralar", json={**body, "name": "X", "kanal": "../1"}, headers=H).status_code == 422

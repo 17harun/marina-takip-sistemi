@@ -1,5 +1,6 @@
 """Kamera yönetimi (panel: Yönetim > Kameralar): kayıt cihazından kamera ekleme, sayım çizgileri,
-kaldırma ve geri alma.
+kaldırma ve geri alma. Kayıt cihazları backend/.env'de tanımlanır (bkz. kayit/temel.py); panel yalnızca
+cihazın adını ve türünü görür, adresini ve parolasını görmez.
 
 Kaldırılan kamera silinmez: listelerden ve canlı sayımdan çıkar (active=False), geçişleri raporlarda
 kalır, istenirse geri alınır. Kimlik (kamera3...) bir kez verilir ve yeniden kullanılmaz; geçişler
@@ -37,15 +38,59 @@ def _luxriot_channels() -> list[dict]:
         raise HTTPException(503, f"Kayıt cihazına ulaşılamadı: {e}") from e
 
 
-def _channel(cam: Camera) -> int | None:
-    m = re.match(r"^luxriot://(\d+)/?$", (cam.source or "").strip(), re.I)
-    return int(m.group(1)) if m else None
+VARSAYILAN_CIHAZ = "luxriot"
+KANAL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
-def _probe(kanal: int) -> SimpleNamespace:
+def _kaydedici(cihaz: str):
+    from .kayit import KayitHatasi, kaydedici_al
+
+    try:
+        return kaydedici_al(cihaz)
+    except KayitHatasi as e:
+        raise HTTPException(404, str(e)) from e
+
+
+def _cihaz_kanallari(cihaz: str) -> list[dict]:
+    if cihaz == VARSAYILAN_CIHAZ:
+        return _luxriot_channels()
+    from .kayit import KayitHatasi
+
+    k = _kaydedici(cihaz)   # tanımsız cihaz: 404
+    try:
+        return [{"id": ch["id"], "title": ch["ad"]} for ch in k.kanallar()]
+    except KayitHatasi as e:
+        raise HTTPException(503, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(503, f"Kayıt cihazına ulaşılamadı: {e}") from e
+
+
+def _anahtar(source: str | None) -> tuple[str, str] | None:
+    """Kaynak adresinden (cihaz, kanal): aynı kanalın iki kamerada kullanılmasını önlemek için."""
+    src = (source or "").strip()
+    m = re.match(r"^luxriot://(\d+)/?$", src, re.I)
+    if m:
+        return VARSAYILAN_CIHAZ, m.group(1)
+    m = re.match(r"^kayit://([^/]+)/([^/]+)/?$", src, re.I)
+    if m:
+        return m.group(1).lower(), m.group(2)
+    if src.lower().startswith(("rtsp://", "rtsps://")):
+        return "_rtsp:" + src, "1"
+    return None
+
+
+def _channel(cam: Camera):
+    """Ekranda gösterilen kanal (sayıysa sayı)."""
+    k = _anahtar(cam.source)
+    if k is None:
+        return None
+    return int(k[1]) if k[1].isdigit() else k[1]
+
+
+def _probe(kanal, cihaz: str = VARSAYILAN_CIHAZ) -> SimpleNamespace:
     """Henüz kamera olmayan bir kanal için geçici kaynak (önizleme ve kare boyutu)."""
-    return SimpleNamespace(id=f"_kanal{kanal}", source=f"luxriot://{kanal}", clock_offset_s=0.0,
-                           recording_start=None)
+    src = f"luxriot://{kanal}" if cihaz == VARSAYILAN_CIHAZ else _kaydedici(cihaz).kaynak_adresi(kanal)
+    return SimpleNamespace(id=f"_{cihaz}_{kanal}", source=src, clock_offset_s=0.0, recording_start=None)
 
 
 def _recent_ts() -> datetime:
@@ -53,9 +98,41 @@ def _recent_ts() -> datetime:
     return now.replace(second=now.second // 10 * 10, microsecond=0)
 
 
-def _frame_size(kanal: int) -> tuple[int, int]:
+def _anlik(cihaz: str) -> bool:
+    """Önizleme canlı akıştan mı alınır: arşivi olmayan ya da arşivden kare almanın yavaş olduğu cihazlarda."""
+    if cihaz == VARSAYILAN_CIHAZ:
+        return False
+    k = _kaydedici(cihaz)
+    return not (k.arsiv_var and k.hassas_zaman)
+
+
+def _canli_kare(cihaz: str, kanal):
+    """Canlı akıştan tek kare (en fazla birkaç saniye bekler)."""
+    import time
+
+    cap = _kaydedici(cihaz).canli_ac(kanal)
     try:
-        f = sources.get_frame(_probe(kanal), _recent_ts())
+        t_end = time.monotonic() + 8
+        while time.monotonic() < t_end:
+            ok, f = cap.read()
+            if ok and f is not None:
+                return f
+        raise RuntimeError("akıştan kare gelmedi")
+    finally:
+        cap.release()
+
+
+def _kanal_karesi(cihaz: str, kanal):
+    if _anlik(cihaz):
+        return _canli_kare(cihaz, kanal)
+    return sources.get_frame(_probe(kanal, cihaz), _recent_ts())
+
+
+def _frame_size(kanal, cihaz: str = VARSAYILAN_CIHAZ) -> tuple[int, int]:
+    try:
+        f = _kanal_karesi(cihaz, kanal)
+    except HTTPException:
+        raise
     except Exception as e:  # noqa: BLE001
         raise HTTPException(422, f"Bu kanaldan görüntü alınamadı: {e}") from e
     return int(f.shape[1]), int(f.shape[0])
@@ -114,9 +191,9 @@ def _name_taken(s, name: str, except_id: str | None = None) -> bool:
     return s.scalar(q) is not None
 
 
-def _channel_user(s, kanal: int, except_id: str | None = None) -> Camera | None:
+def _channel_user(s, anahtar: tuple[str, str], except_id: str | None = None) -> Camera | None:
     for c in s.scalars(select(Camera).where(Camera.active.is_(True))):
-        if c.id != except_id and _channel(c) == kanal:
+        if c.id != except_id and _anahtar(c.source) == anahtar:
             return c
     return None
 
@@ -146,7 +223,8 @@ class CameraIn(LinesIn):
     blind_zones: list[list[Point]] = Field(default_factory=list, max_length=MAX_ZONES)
     name: str = Field(min_length=1, max_length=60)
     location: str = Field("", max_length=128)
-    kanal: int = Field(gt=0)
+    kanal: int | str
+    cihaz: str = Field(VARSAYILAN_CIHAZ, pattern=r"^[A-Za-z0-9]{1,32}$")
 
 
 def camera_out(c: Camera) -> dict:
@@ -156,32 +234,66 @@ def camera_out(c: Camera) -> dict:
 
 
 def register(app) -> None:
+    @router.get("/api/kameralar/cihazlar")
+    def api_devices(user: User = Depends(need("kamera"))):
+        """backend/.env'de tanımlı kayıt cihazları (adres ve parola gönderilmez)."""
+        from .kayit import KayitHatasi, cihaz_ayarlari, kaydedici_al
+
+        out = []
+        for ad in sorted(cihaz_ayarlari(), key=lambda a: (a != VARSAYILAN_CIHAZ, a)):
+            try:
+                k = kaydedici_al(ad)
+            except KayitHatasi as e:
+                out.append({"ad": ad, "tur": None, "baslik": str(e), "hata": True})
+                continue
+            out.append({"ad": ad, "tur": k.tur, "baslik": k.baslik, "arsiv_var": k.arsiv_var,
+                        "canli_var": k.canli_var})
+        return out
+
     @router.get("/api/kameralar/kaynaklar")
-    def api_sources(user: User = Depends(need("kamera"))):
+    def api_sources(cihaz: str = Query(VARSAYILAN_CIHAZ, pattern=r"^[A-Za-z0-9]{1,32}$"),
+                    user: User = Depends(need("kamera"))):
         """Kayıt cihazındaki kanallar; kullanılanlar hangi kamerada olduğuyla."""
-        chans = _luxriot_channels()
+        cihaz = cihaz.lower()
+        chans = _cihaz_kanallari(cihaz)
         with get_databases().ops() as s:
             cams = list(s.scalars(select(Camera)))
-        by_ch: dict[int, Camera] = {}
+        by_ch: dict[tuple, Camera] = {}
         for c in cams:
-            ch = _channel(c)
-            if ch is not None and (ch not in by_ch or c.active):
-                by_ch[ch] = c
+            k = _anahtar(c.source)
+            if k is not None and (k not in by_ch or c.active):
+                by_ch[k] = c
         out = []
         for ch in chans:
-            c = by_ch.get(ch["id"])
+            c = by_ch.get((cihaz, str(ch["id"])))
             out.append({**ch, "camera": c.id if c else None, "camera_name": c.name if c else None,
                         "camera_active": bool(c and c.active)})
         return out
 
     @router.get("/api/kameralar/kaynaklar/{kanal}/kare")
-    def api_source_frame(kanal: int, genislik: int = Query(1280, ge=320, le=1920),
+    def api_source_frame(kanal: str, genislik: int = Query(1280, ge=320, le=1920),
+                         cihaz: str = Query(VARSAYILAN_CIHAZ, pattern=r"^[A-Za-z0-9]{1,32}$"),
                          user: User = Depends(need("kamera"))):
         """Kanalın en yeni karesi (çizgi çizmek için). Başlıklarda tam kare boyutu döner."""
-        ts = _recent_ts()
+        import cv2
+
+        from .kayit import kanal_degeri
+
+        cihaz = cihaz.lower()
+        if not KANAL_RE.match(kanal):
+            raise HTTPException(422, "Geçersiz kanal")
+        kanal = kanal_degeri(kanal)
         try:
-            frame = sources.get_frame(_probe(kanal), ts)
-            data = sources.jpeg(_probe(kanal), ts, width=genislik)
+            if _anlik(cihaz):
+                frame = _canli_kare(cihaz, kanal)
+                img = cv2.resize(frame, (genislik, round(frame.shape[0] * genislik / frame.shape[1])))
+                data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 82])[1].tobytes()
+            else:
+                ts = _recent_ts()
+                frame = sources.get_frame(_probe(kanal, cihaz), ts)
+                data = sources.jpeg(_probe(kanal, cihaz), ts, width=genislik)
+        except HTTPException:
+            raise
         except Exception as e:  # noqa: BLE001
             raise HTTPException(404, f"Bu kanaldan görüntü alınamadı: {e}") from e
         return Response(data, media_type="image/jpeg",
@@ -194,16 +306,26 @@ def register(app) -> None:
         with get_databases().ops() as s:
             if _name_taken(s, name):
                 raise HTTPException(409, "Bu ad başka bir kamerada kullanılıyor")
-            other = _channel_user(s, body.kanal)
+            cihaz, kanal = body.cihaz.lower(), body.kanal
+            if isinstance(kanal, str):
+                if not KANAL_RE.match(kanal):
+                    raise HTTPException(422, "Geçersiz kanal")
+                from .kayit import kanal_degeri
+
+                kanal = kanal_degeri(kanal)
+            if isinstance(kanal, int) and kanal <= 0:
+                raise HTTPException(422, "Geçersiz kanal")
+            source = _probe(kanal, cihaz).source
+            other = _channel_user(s, _anahtar(source))
             if other:
                 raise HTTPException(409, f"Bu kanal zaten \"{other.name}\" kamerasında kullanılıyor")
-        w, h = _frame_size(body.kanal)
+        w, h = _frame_size(kanal, cihaz)
         line_a, line_b = _check_lines(body.line_a, body.line_b, w, h)
         zones = _check_zones(body.blind_zones, w, h)
         now = datetime.now().astimezone()
         with get_databases().ops() as s:
             cid = _next_id(s)
-            c = Camera(id=cid, name=name, location=" ".join(body.location.split()), source=f"luxriot://{body.kanal}",
+            c = Camera(id=cid, name=name, location=" ".join(body.location.split()), source=source,
                        entry_order=body.entry_order, line_a=line_a, line_b=line_b, roi=None, ignore_zones=zones,
                        frame_width=w, frame_height=h, active=True, updated_at=now, updated_by=user.username)
             s.add(c)
@@ -214,7 +336,7 @@ def register(app) -> None:
                 s.add(LiveCounting(camera_id=cid, enabled=False, changed_by=user.username))
             s.commit()
             out = camera_out(c)
-        audit(user, request, "kamera_eklendi", "kamera", cid, {"ad": name, "kanal": body.kanal})
+        audit(user, request, "kamera_eklendi", "kamera", cid, {"ad": name, "cihaz": cihaz, "kanal": kanal})
         return out
 
     @router.put("/api/kameralar/{cam_id}/cizgiler")
@@ -289,8 +411,8 @@ def register(app) -> None:
                 raise HTTPException(404, "Kaldırılmış böyle bir kamera yok")
             if _name_taken(s, c.name, cam_id):
                 raise HTTPException(409, f"\"{c.name}\" adı başka bir kamerada kullanılıyor; önce onu yeniden adlandırın")
-            ch = _channel(c)
-            other = _channel_user(s, ch, cam_id) if ch is not None else None
+            k = _anahtar(c.source)
+            other = _channel_user(s, k, cam_id) if k is not None else None
             if other:
                 raise HTTPException(409, f"Bu kameranın kanalı şu an \"{other.name}\" kamerasında kullanılıyor")
             c.active, c.updated_by, c.updated_at = True, user.username, datetime.now().astimezone()
