@@ -8,7 +8,7 @@ Ham video hiçbir zaman saklanmaz. Sistemin görüntüye ihtiyaç duyduğu üç 
 
 Kaynak türleri (Camera.source):
   - dosya yolu        : kayıtlı video (geliştirme / test)          -> çalışır
-  - rtsp://...              : kameranın canlı akışı (adres panelde)   -> canlı izleme; geçmiş kare yok
+  - rtsp://...              : kimliksiz RTSP akışı (eski biçim)       -> canlı izleme ve sayım; geçiş karesi saklanır
   - kayit://<cihaz>/<kanal> : .env'de tanımlı kayıt cihazı (Luxriot, Hikvision, Dahua, ONVIF, RTSP; bkz. kayit/)
   - luxriot://<kanal>       : eski biçim; LUXRIOT_* ayarlı Luxriot cihazı
 
@@ -90,17 +90,6 @@ class FileSource(VideoSource):
         return frame
 
 
-class RtspSource(VideoSource):
-    kind = "rtsp"
-    title = "canlı akış"
-
-    def __init__(self, url: str) -> None:
-        self.url = url
-
-    def frame_at(self, ts: datetime) -> np.ndarray:
-        raise FrameUnavailable("Kameranın canlı akışından geçmiş kare alınamaz; kayıt cihazı bağlantısı gerekli")
-
-
 class KayitKaynagi(VideoSource):
     """Kayıt cihazındaki bir kanal (Luxriot, Hikvision, Dahua, ONVIF, RTSP; bkz. kayit/).
 
@@ -170,15 +159,12 @@ def source_for(camera) -> VideoSource:
 
     src = (camera.source or "").strip()
     offset = float(getattr(camera, "clock_offset_s", 0.0) or 0.0)
-    low = src.lower()
     try:
         hit = kaynak_coz(src)
     except KayitHatasi:
         return VideoSource()   # tanımsız cihaz ya da bozuk adres: bağlı değil
     if hit is not None:
         return KayitKaynagi(hit[0], hit[1], offset, getattr(camera, "id", None))
-    if low.startswith(("rtsp://", "rtsps://")):
-        return RtspSource(src)
     if not src:
         return VideoSource()
     p = Path(src)

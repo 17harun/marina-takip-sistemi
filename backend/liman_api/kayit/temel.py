@@ -15,6 +15,8 @@ Cihazlar backend/.env dosyasında ad verilerek tanımlanır; parolalar yalnızca
     KAYIT_DEPO_PAROLA=...
     KAYIT_DEPO_RTSP_PORT=554            # isteğe bağlı
     KAYIT_DEPO_SAAT=yerel               # arşiv saatleri: yerel | utc (isteğe bağlı)
+    KAYIT_DEPO_AKIS=ana                 # canlı akış: ana | alt (isteğe bağlı)
+    KAYIT_DEPO_KANALLAR=1,2             # kanal listesini bildirmeyen cihazlarda (isteğe bağlı)
 
 Kamera kaynağı (Camera.source): `kayit://<cihaz>/<kanal>`, ör. `kayit://depo/1`. Geriye uyum: eski
 `luxriot://<kanal>` kaynakları ve LUXRIOT_URL / LUXRIOT_USER / LUXRIOT_PASS ayarları "luxriot" adlı bir
@@ -101,7 +103,7 @@ def ortam() -> dict:
     return {**dotenv_values(ENV_FILE), **{k: v for k, v in os.environ.items() if k.startswith(ORTAM_ONEKLERI)}}
 
 
-_ALAN = re.compile(r"^KAYIT_([A-Z0-9]+)_(TUR|URL|KULLANICI|PAROLA|RTSP_PORT|SAAT|AKIS|ANAHTAR_URL)$")
+_ALAN = re.compile(r"^KAYIT_([A-Z0-9]+)_(TUR|URL|KULLANICI|PAROLA|RTSP_PORT|SAAT|AKIS|KANALLAR)$")
 
 
 def cihaz_ayarlari(env: dict | None = None) -> dict[str, dict]:
@@ -120,8 +122,9 @@ def cihaz_ayarlari(env: dict | None = None) -> dict[str, dict]:
 
 def _suruculer() -> dict:
     from .luxriot_surucu import LuxriotKaydedici
+    from .rtsp_surucu import RtspKaydedici
 
-    return {"luxriot": LuxriotKaydedici}
+    return {"luxriot": LuxriotKaydedici, "rtsp": RtspKaydedici}
 
 
 _ornekler: dict[str, tuple[tuple, Kaydedici]] = {}
@@ -166,7 +169,19 @@ def kaynak_coz(kaynak: str | None, env: dict | None = None) -> tuple[Kaydedici, 
             raise KayitHatasi(f"Geçersiz kaynak (kayit://<cihaz>/<kanal> olmalı): {src}")
         k = kaydedici_al(parca[0], env)
         return k, kanal_degeri(parca[1])
+    if low.startswith(("rtsp://", "rtsps://")):
+        return _dogrudan(src), 1
     return None
+
+
+def _dogrudan(url: str) -> Kaydedici:
+    from .rtsp_surucu import DogrudanRtsp
+
+    with _kilit:
+        hit = _ornekler.get("rtsp:" + url)
+        if hit is None:
+            hit = _ornekler["rtsp:" + url] = ((), DogrudanRtsp("_rtsp", {"tur": "rtsp", "url": url}))
+        return hit[1]
 
 
 def kanal_degeri(s: str):

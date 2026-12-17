@@ -1,0 +1,146 @@
+"""Kayıt sistemi sürücü katmanı (kayit/): cihaz ayarları, kaynak çözme, RTSP adresi, arşivsiz kaynakta geçiş
+karesi ve saklama süresi."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from test_arsiv import FakeLux, _mp4
+
+ENV = {
+    "LUXRIOT_URL": "http://lux:8080", "LUXRIOT_USER": "u", "LUXRIOT_PASS": "p",
+    "KAYIT_DEPO_TUR": "rtsp", "KAYIT_DEPO_URL": "rtsp://10.0.0.9:554/ch{kanal}/main",
+    "KAYIT_DEPO_KULLANICI": "izle@yici", "KAYIT_DEPO_PAROLA": "p:a/ss", "KAYIT_DEPO_KANALLAR": "1, 2",
+    "KAYIT_TEK_TUR": "rtsp", "KAYIT_TEK_URL": "rtsp://10.0.0.8/stream1",
+    "KAYIT_YARIM_URL": "rtsp://tursuz",   # türü yok: yok sayılır
+}
+
+
+def test_cihaz_ayarlari():
+    from liman_api.kayit import cihaz_ayarlari
+
+    a = cihaz_ayarlari(ENV)
+    assert set(a) == {"luxriot", "depo", "tek"}
+    assert a["luxriot"] == {"tur": "luxriot", "url": "http://lux:8080", "kullanici": "u", "parola": "p"}
+    assert a["depo"]["kanallar"] == "1, 2" and a["depo"]["kullanici"] == "izle@yici"
+    assert set(cihaz_ayarlari({"KAYIT_TEK_TUR": "rtsp"})) == {"tek"}   # LUXRIOT_* yoksa luxriot cihazı da yok
+
+
+def test_kaynak_coz_ve_onbellek():
+    from liman_api.kayit import KayitHatasi, kaynak_coz
+    from liman_api.kayit.luxriot_surucu import LuxriotKaydedici
+    from liman_api.kayit.rtsp_surucu import DogrudanRtsp, RtspKaydedici
+
+    k, ch = kaynak_coz("luxriot://11", ENV)
+    assert isinstance(k, LuxriotKaydedici) and ch == 11 and k.arsiv_var and k.canli_var
+    assert k.kaynak_adresi(11) == "luxriot://11"
+    k2, ch2 = kaynak_coz("kayit://DEPO/2/", ENV)
+    assert isinstance(k2, RtspKaydedici) and ch2 == 2 and not k2.arsiv_var
+    assert k2.kaynak_adresi(2) == "kayit://depo/2"
+    assert kaynak_coz("kayit://depo/2", ENV)[0] is k2                       # aynı ayar: aynı örnek
+    assert kaynak_coz("kayit://depo/2", {**ENV, "KAYIT_DEPO_PAROLA": "yeni"})[0] is not k2   # ayar değişti
+    d, dch = kaynak_coz("rtsp://10.1.1.1/live", ENV)
+    assert isinstance(d, DogrudanRtsp) and dch == 1 and d.kaynak_adresi(1) == "rtsp://10.1.1.1/live"
+    assert kaynak_coz("video/a.mp4", ENV) is None and kaynak_coz("", ENV) is None
+    for bad in ("kayit://yok/1", "kayit://depo", "luxriot://abc"):
+        with pytest.raises(KayitHatasi):
+            kaynak_coz(bad, ENV)
+
+
+def test_rtsp_adresi():
+    from liman_api.kayit import KayitHatasi, kaynak_coz
+    from liman_api.kayit.rtsp_surucu import gizle
+
+    depo = kaynak_coz("kayit://depo/2", ENV)[0]
+    url = depo.akis_adresi(2)
+    assert url == "rtsp://izle%40yici:p%3Aa%2Fss@10.0.0.9:554/ch2/main"
+    assert gizle(url) == "rtsp://10.0.0.9:554/ch2/main"
+    assert [c["id"] for c in depo.kanallar()] == ["1", "2"]
+    tek = kaynak_coz("kayit://tek/1", ENV)[0]
+    assert tek.akis_adresi(1) == "rtsp://10.0.0.8/stream1" and tek.kanallar() == [{"id": "1", "ad": "Akış"}]
+    with pytest.raises(KayitHatasi):
+        tek.akis_adresi(2)
+    with pytest.raises(KayitHatasi):
+        tek.arsiv_kareleri(1, 0, 1000).__next__()
+
+
+def test_luxriot_surucu_uzun_ve_kisa_okuma(tmp_path):
+    """Sürücü kayıtsız aralığı atlar; uzun (ayrı bağlantı, önden indirme) ve kısa okuma aynı kareleri verir."""
+    from liman_api.arsiv import local_to_ms
+    from liman_api.kayit.luxriot_surucu import LuxriotKaydedici
+
+    lux = FakeLux(_mp4(tmp_path, 5))
+    k = LuxriotKaydedici("test", {})
+    k._istemci = lambda ch: lux
+    k._yeni_istemci = lambda ch: lux
+    a = local_to_ms(datetime(2026, 11, 17, 10))
+    kisa, st = list(k.arsiv_kareleri(1, a, a + 40_000, 500, istatistik=(st0 := {}))), st0
+    uzun = list(k.arsiv_kareleri(1, a, a + 40_000, 500, uzun=True))
+    assert [m for m, _ in kisa] == [m for m, _ in uzun] and len(kisa) >= 55
+    assert st["bosluk_sn"] >= 9
+    f = k.kare(1, a + 12_345)
+    assert f.shape == kisa[0][1].shape
+    # uzun okuma yarıda bırakılınca indirme iş parçacığı durur
+    g = k.arsiv_kareleri(1, a, None, 0, uzun=True)
+    next(g)
+    g.close()
+
+
+def test_gecis_karesi_kaydet_ve_bul(tmp_path):
+    from liman_api import gecis_karesi as gk
+
+    f = np.zeros((40, 60, 3), np.uint8)
+    f[:, :30] = 200
+    ts = datetime(2026, 12, 17, 23, 59, 59, 600_000)
+    p = gk.kaydet("kamera/9", 42, ts, frame=f, kok=tmp_path)
+    assert p.name == "235959_600_42.jpg" and p.parent.name == "2026-12-17" and p.parent.parent.name == "kamera_9"
+    got = gk.saklanan_kare("kamera/9", ts + timedelta(seconds=1.5), kok=tmp_path)   # gün dönümünden sonra
+    assert got is not None and got.shape == f.shape and abs(int(got[5, 5, 0]) - 200) < 10
+    assert gk.saklanan_kare("kamera/9", ts + timedelta(seconds=3), kok=tmp_path) is None
+    assert gk.saklanan_kare("baska", ts, kok=tmp_path) is None
+
+
+def test_arsivsiz_kaynak_karesi(tmp_path, monkeypatch):
+    from liman_api import gecis_karesi as gk
+    from liman_api import sources
+    from liman_api.kayit import kaynak_coz
+
+    monkeypatch.setattr(gk, "klasor", lambda: tmp_path)
+    k, ch = kaynak_coz("kayit://tek/1", ENV)
+    src = sources.KayitKaynagi(k, ch, 0.0, "kamera5")
+    assert (src.kind, src.has_live, src.has_archive, src.title) == ("rtsp", True, False, "RTSP akışı")
+    ts = datetime(2026, 12, 17, 10, 0, 0)
+    with pytest.raises(sources.FrameUnavailable):
+        src.frame_at(ts)
+    gk.kaydet("kamera5", 1, ts, frame=np.full((20, 20, 3), 90, np.uint8))
+    assert src.frame_at(ts + timedelta(seconds=0.4)).shape == (20, 20, 3)
+
+
+def test_hizalama_arsivsiz_kaynakta_kapali():
+    from liman_api.kayit import kaynak_coz
+    from liman_api.sayim import LiveAligner
+
+    al = LiveAligner(None, kaynak_coz("kayit://tek/1", ENV), "kamera5", print)
+    al.add(1, datetime.now(), np.zeros((10, 10, 3), np.uint8))
+    assert not al.enabled and al.pending == 0
+
+
+def test_saklama_gecis_kareleri(tmp_path):
+    from liman_api import saklama
+
+    eski = tmp_path / "media" / "gecis" / "kamera5" / "2026-10-01" / "100000_000_1.jpg"
+    yeni = tmp_path / "media" / "gecis" / "kamera5" / "2026-12-17" / "100000_000_2.jpg"
+    for f in (eski, yeni):
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"jpg")
+    t = (datetime.now() - timedelta(days=40)).timestamp()
+    os.utime(eski, (t, t))
+    st = SimpleNamespace(data_dir=tmp_path, media_dir=tmp_path / "media")
+    assert saklama.purge_files(st, 30, dry=True)["dosya"] == 1 and eski.exists()
+    saklama.purge_files(st, 30)
+    assert not eski.exists() and not eski.parent.exists() and yeni.exists()

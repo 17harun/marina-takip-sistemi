@@ -25,6 +25,7 @@ from typing import Callable
 
 from sqlalchemy import select
 
+from . import gecis_karesi
 from .models import CameraStatus, LiveCounting, Passage
 
 
@@ -393,6 +394,10 @@ class CameraWorker:
             self.log(f"[{self.camera_id}] canlı sayım başladı (kanal {channel}, çalışma {sink.run_id})")
             t0, seq, n, events, win, last_hb = time.monotonic(), 0, 0, 0, [], 0.0
             grays: deque = deque(maxlen=int(self.process_fps * GRAY_KEEP_S) + 5)   # (motor saati, ts, gri kopya)
+            # Arşivi olmayan kaynak (doğrudan RTSP): geçiş karesi saklanır; geçmişe dönük olay için son kareler
+            # JPEG olarak bellekte tutulur (tam kare yerine; ~20 sn).
+            arsivsiz = not kaydedici.arsiv_var
+            jpgs: deque = deque(maxlen=grays.maxlen)   # (motor saati, ts, JPEG)
             step, next_at, reason = 1.0 / self.process_fps, 0.0, ""
             try:
                 while not self.stop.is_set():
@@ -414,6 +419,8 @@ class CameraWorker:
                     t_eng = now - t0
                     evs, _ = engine.process(t_eng, frame)
                     grays.append((t_eng, ts, align_gray(frame)))
+                    if arsivsiz:
+                        jpgs.append((t_eng, ts, gecis_karesi.jpeg_kodla(frame)))
                     n += 1
                     win.append(now)
                     for ev in evs:
@@ -422,11 +429,18 @@ class CameraWorker:
                             # Kayıp iz çıkarımı: olay izin son görüldüğü ana aittir; o anın saati ve gri kopyası.
                             # Telegram fotoğrafı o anın karesi elde olmadığından gönderilmez (frame=None).
                             ev_ts, g = late
-                            aligner.add(sink.event(ev, ev_ts, None, suggested=engine.suggest(ev.track_id)), ev_ts,
-                                        gray=g)
+                            pid = sink.event(ev, ev_ts, None, suggested=engine.suggest(ev.track_id))
+                            aligner.add(pid, ev_ts, gray=g)
+                            if arsivsiz:
+                                hit = min(jpgs, key=lambda x: abs(x[0] - ev.t), default=None)
+                                if hit is not None and abs(hit[0] - ev.t) < 0.5:
+                                    gecis_karesi.kaydet(self.camera_id, pid, ev_ts, jpeg=hit[2])
                         else:
                             ev_ts = ts
-                            aligner.add(sink.event(ev, ts, frame, suggested=engine.suggest(ev.track_id)), ts, frame)
+                            pid = sink.event(ev, ts, frame, suggested=engine.suggest(ev.track_id))
+                            aligner.add(pid, ts, frame)
+                            if arsivsiz:
+                                gecis_karesi.kaydet(self.camera_id, pid, ts, jpeg=jpgs[-1][2])
                         events += 1
                         self.log(f"[{self.camera_id}] {ev_ts:%H:%M:%S} {ev.direction} {ev.vessel_class} ({ev.confidence:.2f})"
                                  + (f" [çıkarım: {ev.inferred}]" if ev.inferred else ""))

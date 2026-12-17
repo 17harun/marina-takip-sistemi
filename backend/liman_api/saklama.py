@@ -7,7 +7,8 @@ Günde bir kez panel sürecindeki işçi (bildirim.Worker) çalıştırır; elle
 2. Sınırdan eski kayıtlar silinir: geçişler, boş kalan çalıştırmalar, iz kutuları, kamera durum kaydı,
    denetim kaydı, bildirim geçmişi, biten kesintiler, süresi dolmuş oturumlar; eğitim veritabanında
    kareler (dosyasıyla), cevaplar, arşiv taramaları, dışa aktarım kayıtları.
-3. Sınırdan eski dosyalar silinir: data/media/egitim, data/datasets, data/outputs, data/review,
+3. Sınırdan eski dosyalar silinir: data/media/egitim, data/media/gecis (arşivsiz kaynakların geçiş kareleri),
+   data/datasets, data/outputs, data/review,
    data/frames, data/egitim_calismalari. models/ ve data/videos'a dokunulmaz.
 
 Sınır, bugünün yerel tarihinden `saklama_gun` gün öncesinin gece yarısıdır (bugün dahil 31 gün görünür).
@@ -202,8 +203,9 @@ def purge_files(settings, keep_days: int, dry: bool = False, today: date | None 
         except OSError as e:
             log.warning("silinemedi %s: %s", p, e)
 
-    egitim = media / "egitim"
-    if egitim.is_dir():
+    for egitim in (media / "egitim", media / "gecis"):   # gecis: arşivsiz kaynakların geçiş kareleri
+        if not egitim.is_dir():
+            continue
         for f in egitim.rglob("*"):
             try:
                 if f.is_file() and f.stat().st_mtime < limit:

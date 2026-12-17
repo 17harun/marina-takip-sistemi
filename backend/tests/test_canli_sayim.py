@@ -70,3 +70,83 @@ def test_reader_converts_only_wanted_frames(monkeypatch):
     assert seq >= 1 and frame is not None and cap.retrieves >= 1
     w._reader_stop.set()
     t.join(timeout=2)
+
+
+def test_arsivsiz_kaynakta_gecis_karesi_saklanir(env, monkeypatch, tmp_path):  # noqa: F811
+    """Doğrudan RTSP kaynağında (arşiv yok) canlı sayım geçiş anının karesini diske yazar."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from liman_api import gecis_karesi, sayim
+    from liman_api.kayit.rtsp_surucu import RtspKaydedici
+    from liman_api.models import LiveCounting
+
+    _, db = env
+    with db.ops() as s:
+        row = s.get(LiveCounting, "kamera2") or LiveCounting(camera_id="kamera2")
+        row.enabled = True
+        s.merge(row)
+        s.commit()
+
+    class FakeCap:
+        def grab(self):
+            time.sleep(0.01)
+            return True
+
+        def retrieve(self):
+            return True, np.full((24, 32, 3), 120, np.uint8)
+
+        def release(self):
+            pass
+
+    class FakeEngine:
+        cfg = SimpleNamespace(model=SimpleNamespace(imgsz=960))
+
+        def __init__(self, *a, **k):
+            self.n = 0
+
+        def process(self, t, frame):
+            self.n += 1
+            ev = SimpleNamespace(t=t, direction="giris", vessel_class="tekne", confidence=0.9, track_id=7,
+                                 bbox=(1, 1, 10, 10), stitched=False, inferred=None)
+            return ([ev] if self.n == 3 else []), None
+
+        def suggest(self, tid):
+            return None
+
+    class FakeSink:
+        def __init__(self, *a, **k):
+            self.run_id = 1
+
+        def event(self, *a, **k):
+            return 555
+
+        def tracks(self, *a):
+            pass
+
+        def end(self, summary):
+            pass
+
+    rtsp = RtspKaydedici("tek", {"tur": "rtsp", "url": "rtsp://x/y"})
+    monkeypatch.setattr(sayim, "source_of", lambda db, cid: (rtsp, 1))
+    monkeypatch.setattr(sayim, "open_live", lambda kaynak: FakeCap())
+    monkeypatch.setattr(sayim, "CountingEngine", FakeEngine)
+    monkeypatch.setattr(sayim, "_camera_cfg", lambda cfg, cid: SimpleNamespace(line_a=None, line_b=None, entry_order="ab"))
+    monkeypatch.setattr(sayim, "_cam_stamp", lambda db, cid: 1)
+    monkeypatch.setattr("liman_api.pipeline_sink.DatabaseSink", FakeSink)
+    monkeypatch.setattr(gecis_karesi, "klasor", lambda: tmp_path)
+    stop = threading.Event()
+    w = sayim.CameraWorker(db, SimpleNamespace(model=SimpleNamespace(weights="m.pt")), "kamera2", {}, 10.0, 960,
+                           stop, lambda m: None)
+    th = threading.Thread(target=w.run, daemon=True)
+    th.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not list(tmp_path.rglob("*_555.jpg")):
+        time.sleep(0.1)
+    stop.set()
+    th.join(timeout=10)
+    files = list(tmp_path.rglob("*_555.jpg"))
+    assert len(files) == 1 and files[0].parent.parent.name == "kamera2"
