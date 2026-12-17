@@ -47,6 +47,7 @@ class Kaydedici:
     baslik = "bağlı değil"     # panelde gösterilen ad (adres/parola gösterilmez)
     canli_var = True           # canlı akış açılabilir
     arsiv_var = True           # geçmiş kare alınabilir
+    hassas_zaman = True        # arşiv karelerinin saati kare kare doğru (canlı sayımda saat hizalaması yapılır)
 
     def __init__(self, ad: str, ayar: dict) -> None:
         self.ad, self.ayar = ad, ayar
@@ -122,9 +123,11 @@ def cihaz_ayarlari(env: dict | None = None) -> dict[str, dict]:
 
 def _suruculer() -> dict:
     from .luxriot_surucu import LuxriotKaydedici
+    from .nvr_surucu import DahuaKaydedici, HikvisionKaydedici
     from .rtsp_surucu import RtspKaydedici
 
-    return {"luxriot": LuxriotKaydedici, "rtsp": RtspKaydedici}
+    return {"luxriot": LuxriotKaydedici, "rtsp": RtspKaydedici, "hikvision": HikvisionKaydedici,
+            "dahua": DahuaKaydedici}
 
 
 _ornekler: dict[str, tuple[tuple, Kaydedici]] = {}

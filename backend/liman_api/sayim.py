@@ -175,7 +175,8 @@ class LiveAligner:
 
         self.db, self.camera_id, self.log = db, camera_id, log
         self.kaydedici, self.channel = kaynak
-        self.enabled = bool(self.kaydedici.arsiv_var)   # arşivsiz kaynakta hizalanacak bir şey yok
+        # Arşivsiz kaynakta hizalanacak bir şey yok; arşiv saati yaklaşık olan cihazda hizalama saati bozar.
+        self.enabled = bool(self.kaydedici.arsiv_var and self.kaydedici.hassas_zaman)
         self.q: "queue.Queue" = queue.Queue()
         self.stop = threading.Event()
         self.pending = 0

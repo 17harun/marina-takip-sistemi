@@ -144,3 +144,86 @@ def test_saklama_gecis_kareleri(tmp_path):
     assert saklama.purge_files(st, 30, dry=True)["dosya"] == 1 and eski.exists()
     saklama.purge_files(st, 30)
     assert not eski.exists() and not eski.parent.exists() and yeni.exists()
+
+
+# ------------------------------------------------------------------ Hikvision / Dahua
+
+NVR = {"KAYIT_HIK_TUR": "hikvision", "KAYIT_HIK_URL": "http://10.0.0.5", "KAYIT_HIK_KULLANICI": "admin",
+       "KAYIT_HIK_PAROLA": "x", "KAYIT_HIK_AKIS": "alt",
+       "KAYIT_DAH_TUR": "dahua", "KAYIT_DAH_URL": "10.0.0.6", "KAYIT_DAH_RTSP_PORT": "8554", "KAYIT_DAH_SAAT": "utc",
+       "KAYIT_DAH_KANALLAR": "1,2"}
+
+
+def test_nvr_adresleri(monkeypatch):
+    from liman_api.kayit import kaynak_coz
+    from liman_api.kayit import nvr_surucu as nv
+
+    acilan = []
+    monkeypatch.setattr(nv, "rtsp_ac", lambda url: acilan.append(url) or (_ for _ in ()).throw(RuntimeError()))
+    hik, ch = kaynak_coz("kayit://hik/3", NVR)
+    assert (hik.tur, hik.arsiv_var, hik.hassas_zaman, ch) == ("hikvision", True, False, 3)
+    with pytest.raises(RuntimeError):
+        hik.canli_ac(3)
+    assert acilan[-1] == "rtsp://admin:x@10.0.0.5:554/Streaming/Channels/302"   # alt akış
+    bas = datetime(2026, 12, 17, 10, 0, 0)
+    assert hik.arsiv_yolu(3, bas, bas + timedelta(minutes=5)) == \
+        "/Streaming/tracks/301?starttime=20261217T100000Z&endtime=20261217T100500Z"
+    dah = kaynak_coz("kayit://dah/2", NVR)[0]
+    with pytest.raises(RuntimeError):
+        dah.canli_ac(2)
+    assert acilan[-1] == "rtsp://10.0.0.6:8554/cam/realmonitor?channel=2&subtype=0"
+    assert dah.arsiv_yolu(2, bas, bas + timedelta(seconds=30)) == \
+        "/cam/playback?channel=2&starttime=2026_12_17_10_00_00&endtime=2026_12_17_10_00_30"
+    ms = bas.timestamp() * 1000
+    assert hik._cihaz_saati(ms) == bas                                    # yerel
+    assert dah._cihaz_saati(ms) == datetime.utcfromtimestamp(bas.timestamp())   # utc
+
+
+def test_nvr_kanal_listesi(monkeypatch):
+    from liman_api.kayit import KayitHatasi, kaynak_coz
+    from liman_api.kayit.nvr_surucu import dahua_kanallari, hikvision_kanallari
+
+    xml = """<?xml version="1.0"?><InputProxyChannelList xmlns="http://www.hikvision.com/ver20/XMLSchema">
+      <InputProxyChannel><id>1</id><name>Giris</name></InputProxyChannel>
+      <InputProxyChannel><id>2</id><name></name></InputProxyChannel></InputProxyChannelList>"""
+    assert hikvision_kanallari(xml) == [{"id": 1, "ad": "Giris"}, {"id": 2, "ad": "Kanal 2"}]
+    txt = "table.ChannelTitle[0].Name=Iskele\r\ntable.ChannelTitle[1].Name=\r\n"
+    assert dahua_kanallari(txt) == [{"id": 1, "ad": "Iskele"}, {"id": 2, "ad": "Kanal 2"}]
+    hik = kaynak_coz("kayit://hik/1", NVR)[0]
+    monkeypatch.setattr(type(hik), "_http", lambda self, yol: xml if "InputProxy" in yol else "")
+    assert [c["id"] for c in hik.kanallar()] == [1, 2]
+    dah = kaynak_coz("kayit://dah/1", NVR)[0]
+
+    def kopuk(self, yol):
+        raise OSError("ulaşılamadı")
+
+    monkeypatch.setattr(type(dah), "_http", kopuk)
+    assert dah.kanallar() == [{"id": 1, "ad": "Kanal 1"}, {"id": 2, "ad": "Kanal 2"}]   # ayardaki liste
+    monkeypatch.setattr(type(hik), "_http", kopuk)
+    with pytest.raises(KayitHatasi):
+        hik.kanallar()
+
+
+def test_nvr_arsiv_kareleri(tmp_path, monkeypatch):
+    """RTSP oynatmanın kare saatleri başlangıca göre; seyreltme ve bitiş."""
+    import cv2
+
+    from liman_api.kayit import kaynak_coz
+    from liman_api.kayit import nvr_surucu as nv
+
+    f = tmp_path / "oynatma.mp4"
+    f.write_bytes(_mp4(tmp_path, 6))   # 6 sn, 10 kare/sn
+    monkeypatch.setattr(nv, "rtsp_ac", lambda url: cv2.VideoCapture(str(f)))
+    hik = kaynak_coz("kayit://hik/1", NVR)[0]
+    bas = datetime(2026, 12, 17, 10).timestamp() * 1000
+    st = {}
+    fr = list(hik.arsiv_kareleri(1, bas, bas + 4000, 500, istatistik=st))
+    ms = [m - bas for m, _ in fr]
+    assert 7 <= len(fr) <= 9 and ms[0] < 150 and max(ms) < 4000 and st["parca"] == 1
+    assert all(b - a >= 490 for a, b in zip(ms, ms[1:]))
+    # Sahte oynatıcı istenen ana atlamaz: kare(t) oynatmayı t-1 sn'den açar, t anı akışın 1. saniyesidir.
+    cap = cv2.VideoCapture(str(f))
+    cap.set(cv2.CAP_PROP_POS_MSEC, 1000)
+    beklenen = cap.read()[1]
+    k = hik.kare(1, bas + 2000)
+    assert k.shape == (120, 160, 3) and np.array_equal(k, beklenen)
