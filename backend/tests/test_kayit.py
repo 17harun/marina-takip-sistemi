@@ -227,3 +227,67 @@ def test_nvr_arsiv_kareleri(tmp_path, monkeypatch):
     beklenen = cap.read()[1]
     k = hik.kare(1, bas + 2000)
     assert k.shape == (120, 160, 3) and np.array_equal(k, beklenen)
+
+
+# ------------------------------------------------------------------ ONVIF
+
+ONVIF_SAAT = """<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema">
+<s:Body><GetSystemDateAndTimeResponse><SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>10</tt:Hour>
+<tt:Minute>5</tt:Minute><tt:Second>0</tt:Second></tt:Time><tt:Date><tt:Year>2026</tt:Year><tt:Month>12</tt:Month>
+<tt:Day>17</tt:Day></tt:Date></tt:UTCDateTime></SystemDateAndTime></GetSystemDateAndTimeResponse></s:Body></s:Envelope>"""
+ONVIF_YETENEK = """<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema">
+<s:Body><GetCapabilitiesResponse><Capabilities><tt:Media><tt:XAddr>http://192.168.1.64/onvif/Media</tt:XAddr>
+</tt:Media></Capabilities></GetCapabilitiesResponse></s:Body></s:Envelope>"""
+ONVIF_PROFIL = """<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"
+xmlns:trt="http://www.onvif.org/ver10/media/wsdl"><s:Body><trt:GetProfilesResponse>
+<trt:Profiles token="Profile_1"><tt:Name>mainStream</tt:Name><tt:VideoEncoderConfiguration><tt:Resolution>
+<tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>
+<trt:Profiles token="Profile_2"><tt:Name>subStream</tt:Name></trt:Profiles></trt:GetProfilesResponse></s:Body></s:Envelope>"""
+ONVIF_URI = """<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema">
+<s:Body><GetStreamUriResponse><MediaUri><tt:Uri>rtsp://192.168.1.64:554/Streaming/Channels/101</tt:Uri></MediaUri>
+</GetStreamUriResponse></s:Body></s:Envelope>"""
+
+
+def test_onvif_kimlik_basligi():
+    import base64
+    import hashlib
+
+    from liman_api.kayit.onvif_surucu import kimlik_basligi
+
+    nonce = b"0123456789abcdef"
+    h = kimlik_basligi("admin", "parola", datetime(2026, 12, 17, 10, 0, tzinfo=__import__("datetime").timezone.utc),
+                       nonce)
+    beklenen = base64.b64encode(hashlib.sha1(nonce + b"2026-12-17T10:00:00.000Z" + b"parola").digest()).decode()
+    assert f">{beklenen}</Password>" in h and "<Username>admin</Username>" in h and "parola" not in h
+
+
+def test_onvif_akis(monkeypatch):
+    import httpx
+
+    from liman_api.kayit import kaynak_coz
+
+    istekler = []
+
+    def post(url, content, **kw):
+        body = content.decode()
+        istekler.append((url, body))
+        for anahtar, yanit in (("GetSystemDateAndTime", ONVIF_SAAT), ("GetCapabilities", ONVIF_YETENEK),
+                               ("GetProfiles", ONVIF_PROFIL), ("GetStreamUri", ONVIF_URI)):
+            if anahtar in body:
+                return httpx.Response(200, text=yanit, request=httpx.Request("POST", url))
+        return httpx.Response(500, text="?", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    env = {"KAYIT_KAM_TUR": "onvif", "KAYIT_KAM_URL": "http://dis.adres:8080", "KAYIT_KAM_KULLANICI": "admin",
+           "KAYIT_KAM_PAROLA": "gizli"}
+    k, ch = kaynak_coz("kayit://kam/2", env)
+    assert (k.tur, k.arsiv_var, k.canli_var) == ("onvif", False, True)
+    assert k.kanallar() == [{"id": 1, "ad": "mainStream (1920x1080)"}, {"id": 2, "ad": "subStream"}]
+    assert istekler[0][0] == "http://dis.adres:8080/onvif/device_service" and "Security" not in istekler[0][1]
+    assert istekler[2][0] == "http://dis.adres:8080/onvif/Media"   # cihazın iç adresi yerine ayardaki adres
+    assert "Security" in istekler[1][1] and "gizli" not in istekler[1][1]
+    assert k.akis_adresi(2) == "rtsp://admin:gizli@192.168.1.64:554/Streaming/Channels/101"
+    assert "<trt:ProfileToken>Profile_2</trt:ProfileToken>" in istekler[-1][1]
+    n = len(istekler)
+    k.akis_adresi("Profile_2")   # token ile; adres önbellekte
+    assert len(istekler) == n

@@ -124,10 +124,11 @@ def cihaz_ayarlari(env: dict | None = None) -> dict[str, dict]:
 def _suruculer() -> dict:
     from .luxriot_surucu import LuxriotKaydedici
     from .nvr_surucu import DahuaKaydedici, HikvisionKaydedici
+    from .onvif_surucu import OnvifKaydedici
     from .rtsp_surucu import RtspKaydedici
 
     return {"luxriot": LuxriotKaydedici, "rtsp": RtspKaydedici, "hikvision": HikvisionKaydedici,
-            "dahua": DahuaKaydedici}
+            "dahua": DahuaKaydedici, "onvif": OnvifKaydedici}
 
 
 _ornekler: dict[str, tuple[tuple, Kaydedici]] = {}
