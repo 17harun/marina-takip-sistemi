@@ -1,20 +1,15 @@
-"""Canlı görüntü aktarımı: Luxriot canlı akışı (H.265 fMP4) sunucuda çözülür, panele MJPEG olarak gider.
+"""Canlı görüntü aktarımı: kayıt cihazının canlı akışı (çoğunlukla H.265) sunucuda çözülür, panele MJPEG gider.
 
 Tarayıcıların çoğu H.265 oynatamaz; MJPEG ise her tarayıcıda <img> ile oynar. Kamera başına
-Luxriot'a tek bağlantı açılır (izleyici sayısından bağımsız); son izleyici ayrılınca `IDLE_S`
+cihaza tek bağlantı açılır (izleyici sayısından bağımsız); son izleyici ayrılınca `IDLE_S`
 saniye sonra kapanır, koparsa kendiliğinden yeniden bağlanır. Görüntü diske yazılmaz.
-
-Luxriot canlı akış sırası (web istemcisiyle aynı):
-  HEAD /live/<kanal>/mainStream            -> 204 (akış kullanılabilir)
-  GET  /live/<kanal>/addStreamToken?stream=mainStream&token=<guid>
-  GET  /retrieveLiveStreamByToken?token=<guid>   (kimlik istemez; token tek kullanımlık)
+Akış, kaynağın sürücüsünden açılır (kayit/: Luxriot, Hikvision, Dahua, ONVIF, RTSP).
 """
 
 from __future__ import annotations
 
 import threading
 import time
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -42,8 +37,9 @@ class LiveState:
 
 
 class LiveRelay:
-    def __init__(self, camera_id: str, channel: int) -> None:
-        self.camera_id, self.channel = camera_id, channel
+    def __init__(self, camera_id: str, kaydedici, channel) -> None:
+        self.camera_id, self.kaydedici, self.channel = camera_id, kaydedici, channel
+        self.key = (kaydedici.ad, channel)
         self.state = LiveState()
         self._last_access = 0.0
         self._thread: threading.Thread | None = None
@@ -66,29 +62,7 @@ class LiveRelay:
         self.state.status, self.state.error = status, error
 
     def _open(self):
-        import cv2
-
-        from .luxriot import archive_client
-        from .sources import _luxriot_env
-
-        client = archive_client(_luxriot_env(), self.channel)
-        try:
-            client.login()
-            path = f"/live/{self.channel}/mainStream"
-            with client._lock:
-                r = client._http.request("HEAD", path, headers={"Authorization": client._digest_header("HEAD", path)})
-            if r.status_code != 204:
-                raise RuntimeError(f"canlı akış kullanılamıyor ({r.status_code} {r.headers.get('x-vms-error', '')})")
-            tok = str(uuid.uuid4())
-            r = client.get(f"/live/{self.channel}/addStreamToken?stream=mainStream&token={tok}")
-            if r.status_code >= 400:
-                raise RuntimeError(f"akış tokenı alınamadı ({r.status_code})")
-            cap = cv2.VideoCapture(f"{client.url}/retrieveLiveStreamByToken?token={tok}", cv2.CAP_FFMPEG)
-            if not cap.isOpened():
-                raise RuntimeError("akış açılamadı")
-            return cap
-        finally:
-            client.close()
+        return self.kaydedici.canli_ac(self.channel)
 
     def _run(self) -> None:
         import cv2
@@ -152,18 +126,20 @@ _relays_lock = threading.Lock()
 
 
 def relay_for(camera) -> LiveRelay | None:
-    """Kameranın canlı aktarıcısı; kaynak Luxriot değilse None."""
-    src = (camera.source or "").strip().lower()
-    if not src.startswith("luxriot://"):
-        return None
+    """Kameranın canlı aktarıcısı; kaynak canlı akış veren bir kayıt cihazı değilse None."""
+    from .kayit import KayitHatasi, kaynak_coz
+
     try:
-        channel = int(src.split("://", 1)[1].strip("/").split("/")[-1])
-    except ValueError:
+        hit = kaynak_coz(camera.source)
+    except KayitHatasi:
         return None
+    if hit is None or not hit[0].canli_var:
+        return None
+    kaydedici, channel = hit
     with _relays_lock:
         r = _relays.get(camera.id)
-        if r is None or r.channel != channel:
-            r = _relays[camera.id] = LiveRelay(camera.id, channel)
+        if r is None or r.key != (kaydedici.ad, channel) or r.kaydedici is not kaydedici:
+            r = _relays[camera.id] = LiveRelay(camera.id, kaydedici, channel)
         return r
 
 

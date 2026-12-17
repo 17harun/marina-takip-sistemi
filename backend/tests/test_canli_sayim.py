@@ -57,7 +57,7 @@ def test_reader_converts_only_wanted_frames(monkeypatch):
             return True, np.zeros((4, 4, 3), np.uint8)
 
     cap = FakeCap()
-    monkeypatch.setattr(sayim, "open_live", lambda env, ch: cap)
+    monkeypatch.setattr(sayim, "open_live", lambda kaynak: cap)
     w = sayim.CameraWorker.__new__(sayim.CameraWorker)
     w.env, w.latest, w._reader_stop = {}, sayim.LatestFrame(), threading.Event()
     w.latest.want_at = time.monotonic() + 3600          # sayıcı şimdilik istemiyor

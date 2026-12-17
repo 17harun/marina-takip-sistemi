@@ -12,7 +12,7 @@ import pytest
 
 class FakeSource:
     """Gerçek video yerine: istenen saati kaydeder, sabit bir kare döner (ya da erişilemez)."""
-    kind, can_playback = "sahte", False
+    kind, can_playback, title, has_live, has_archive = "sahte", False, "sahte", False, False
     calls: list = []
     available = True
 

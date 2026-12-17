@@ -55,46 +55,12 @@ class Aligner:
         w = Path(cfg.model.weights)
         self.model = YOLO(str(w if w.is_absolute() else ROOT / w), task="detect")
         self.wanted = sorted(i for i, n in self.model.names.items() if n in cfg.class_map)
-        self.clients: dict[int, object] = {}
-        self.chunks: dict[tuple[int, int], tuple[bytes, int, int]] = {}
 
     # ---------------------------------------------------------------- arşiv
-    def _client(self, ch: int):
-        from .luxriot import archive_client
-
-        if ch not in self.clients:
-            c = archive_client(self.env, ch)
-            c.login()
-            self.clients[ch] = c
-        return self.clients[ch]
-
-    def _parts(self, ch: int, a_ms: float, b_ms: float):
-        """[a, b] aralığını kapsayan arşiv parçaları (bellekte, az sayıda tutulur)."""
-        t, out = int(a_ms), []
-        while t <= b_ms:
-            hit = next((v for (c, _), v in self.chunks.items() if c == ch and v[1] <= t <= v[2]), None)
-            if hit is None:
-                hit = self._client(ch).archive_chunk(ch, t)
-                if hit is None:
-                    break
-                if len(self.chunks) > 6:
-                    self.chunks.pop(next(iter(self.chunks)))
-                self.chunks[(ch, hit[1])] = hit
-            out.append(hit)
-            t = max(int(hit[2]) + 1, t + 1000)
-        return out
-
-    def _frames(self, ch: int, a_ms: float, b_ms: float, step_ms: float = 0.0):
-        from .luxriot import iter_chunk_frames
-
-        last = -1e18
-        for data, s0, e0 in self._parts(ch, a_ms, b_ms):
-            def want(ms):
-                return a_ms <= ms <= b_ms and ms - last >= step_ms
-
-            for ms, f in iter_chunk_frames(data, s0, e0, want=want, between=(a_ms, b_ms)):
-                last = ms
-                yield ms, f
+    def _frames(self, kaynak, a_ms: float, b_ms: float, step_ms: float = 0.0):
+        """[a, b] aralığındaki arşiv kareleri (sürücü son parçaları bellekte tutar; aynı geçişte yeniden inmez)."""
+        kaydedici, kanal = kaynak
+        yield from kaydedici.arsiv_kareleri(kanal, a_ms, b_ms + 1, step_ms)
 
     # ---------------------------------------------------------------- tespit
     def _best(self, frame, box, roi) -> tuple[float, tuple | None]:
@@ -109,7 +75,7 @@ class Aligner:
                 best, bb = float(v), tuple(float(x) for x in d[:4])
         return best, bb
 
-    def find(self, ch: int, t_ms: float, box, roi) -> Match | None:
+    def find(self, ch, t_ms: float, box, roi) -> Match | None:
         """Kutunun en iyi oturduğu arşiv karesi: kaba tarama (0,5 sn), sonra çevresinde her kare."""
         w = self.window * 1000
         top: Match | None = None
@@ -131,7 +97,7 @@ class Aligner:
     # ---------------------------------------------------------------- uygulama
     def run(self, passage_ids: list[int] | None = None, apply: bool = False) -> dict:
         from .arsiv import local_to_ms, ms_to_local
-        from .sayim import _camera_cfg, channel_of
+        from .sayim import _camera_cfg, source_of
 
         with self.db.ops() as s:
             q = select(Passage).where(Passage.x1.is_not(None)).order_by(Passage.camera_id, Passage.ts)
@@ -144,7 +110,8 @@ class Aligner:
         for pid, cid, ts, box in items:
             stats["incelenen"] += 1
             if cid not in chans:
-                chans[cid] = channel_of(self.db, cid)
+                hit = source_of(self.db, cid)
+                chans[cid] = hit if hit and hit[0].arsiv_var else None
                 rois[cid] = _camera_cfg(self.cfg, cid).roi
             ch = chans[cid]
             if ch is None:
@@ -154,7 +121,6 @@ class Aligner:
             try:
                 m = self.find(ch, t_ms, box, rois[cid])
             except Exception as e:  # noqa: BLE001
-                self.clients.pop(ch, None)
                 stats["arsivde_yok"] += 1
                 self.log(f"  #{pid} {ts:%d.%m %H:%M:%S}: arşivden alınamadı ({type(e).__name__})")
                 continue

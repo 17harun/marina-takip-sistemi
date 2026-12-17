@@ -291,18 +291,16 @@ def live_stream(relay, with_boxes: bool, disconnected):
 def archive_stream(camera, start: datetime, speed: float, with_boxes: bool, disconnected):
     """Kayıt cihazı arşivini `start` anından oynatır (gerçek hızın `speed` katı)."""
     from .arsiv import local_to_ms
-    from .luxriot import archive_client, iter_chunk_frames
-    from .sources import FrameUnavailable, _luxriot_env, source_for
+    from .sources import FrameUnavailable, KayitKaynagi, source_for
 
     src = source_for(camera)
-    if src.kind != "luxriot" or src.channel is None:
+    if not isinstance(src, KayitKaynagi) or not src.has_archive:
         raise FrameUnavailable("Bu kameranın arşivi yok")
-    ch = src.channel
+    kaydedici, ch = src.kaydedici, src.channel
     off_ms = float(camera.clock_offset_s or 0.0) * 1000
     start_ms = float(local_to_ms(start)) + off_ms
     stop = threading.Event()
     out: queue.Queue = queue.Queue(maxsize=120)
-    chunks: queue.Queue = queue.Queue(maxsize=2)    # bir parça önden
     latest = Latest()
     # İzleyici ayrılınca iş parçacıkları kendiliğinden durur (üreteç kapatılamasa bile).
     dead = lambda: stop.is_set() or disconnected()  # noqa: E731
@@ -316,83 +314,45 @@ def archive_stream(camera, start: datetime, speed: float, with_boxes: bool, disc
             except queue.Full:
                 continue
 
-    def fetcher() -> None:
-        client = None
+    def player() -> None:
+        """Arşiv karelerini sürücüden alır (sürücü bir parça önden indirir) ve gerçek zamana göre sıralar."""
+        out_step = 1000.0 / ARCH_FPS * speed
+        next_out, t0_wall, t0_ms, first = start_ms, None, start_ms, True
+        frames = kaydedici.arsiv_kareleri(ch, start_ms, None, out_step, uzun=True)
         try:
-            client = archive_client(_luxriot_env(), ch)
-            client.login()
-            t, misses, first = int(start_ms), 0, True
-            while not dead():
-                part = client.archive_chunk(ch, t)
-                if part is None:
-                    nf = client.next_frame_time(ch, t)
-                    misses += 1
-                    if nf is None or misses > 3:
-                        break
+            for ms, frame in frames:
+                if dead():
+                    return
+                if first:
+                    first = False
                     # İstenen anda kayıt yoksa en fazla 2 dk sonrasına atlanır: daha ilerisi (ör. saatler
                     # sonraki kayıt) başka bir an olur; kullanıcı tıkladığı geçiş yerine onu izlemesin.
-                    if first and nf - start_ms > 120_000:
+                    if ms - start_ms > 120_000:
                         put(json_part({"hata": "bu anda kayıt yok"}))
-                        break
-                    t = max(int(nf), t + 1000)
-                    continue
-                misses, first = 0, False
-                while not dead():
-                    try:
-                        chunks.put(part, timeout=0.5)
-                        break
-                    except queue.Full:
-                        continue
-                t = max(int(part[2]) + 1, t + 1000)
-        except Exception as e:  # noqa: BLE001
-            put(json_part({"hata": f"kayıt cihazı: {type(e).__name__}"}))
-        finally:
-            try:
-                chunks.put(None, timeout=2)
-            except queue.Full:
-                pass
-            if client is not None:
-                client.close()
-
-    def decoder() -> None:
-        out_step = 1000.0 / ARCH_FPS * speed
-        next_out, t0_wall, t0_ms = start_ms, None, start_ms
-        try:
-            while not dead():
-                try:
-                    part = chunks.get(timeout=0.5)
-                except queue.Empty:
-                    continue
-                if part is None:
-                    put(json_part({"son": True, "t": next_out - off_ms}))
-                    return
-                data, s0, e0 = part
-
-                def want(ms):
-                    return ms >= next_out - 1
-
-                for ms, frame in iter_chunk_frames(data, s0, e0, want=want, between=(next_out, e0 + 1)):
-                    if dead():
                         return
-                    if t0_wall is None:
-                        t0_wall, t0_ms = time.monotonic(), ms
-                    ahead = (ms - t0_ms) / speed / 1000 - (time.monotonic() - t0_wall) - LEAD_S
-                    if ahead > 0:
-                        time.sleep(min(ahead, 2.0))
-                    elif ahead < -3:      # çok geride kaldık (yavaş ağ): saati yeniden ayarla
-                        t0_wall, t0_ms = time.monotonic() - LEAD_S, ms
-                    next_out = ms + out_step
-                    show = ms - off_ms
-                    if with_boxes:
-                        latest.put(frame, show)
-                    put(jpeg_part(encode_small(frame), show))
+                if t0_wall is None:
+                    t0_wall, t0_ms = time.monotonic(), ms
+                ahead = (ms - t0_ms) / speed / 1000 - (time.monotonic() - t0_wall) - LEAD_S
+                if ahead > 0:
+                    time.sleep(min(ahead, 2.0))
+                elif ahead < -3:      # çok geride kaldık (yavaş ağ): saati yeniden ayarla
+                    t0_wall, t0_ms = time.monotonic() - LEAD_S, ms
+                next_out = ms + out_step
+                show = ms - off_ms
+                if with_boxes:
+                    latest.put(frame, show)
+                put(jpeg_part(encode_small(frame), show))
+            if first:
+                put(json_part({"hata": "bu anda kayıt yok"}))
+            else:
+                put(json_part({"son": True, "t": next_out - off_ms}))
         except Exception as e:  # noqa: BLE001
-            put(json_part({"hata": f"görüntü çözülemedi: {e}"[:200]}))
+            put(json_part({"hata": f"kayıt cihazı: {e}"[:200]}))
         finally:
+            frames.close()
             put(None)
 
-    ths = [threading.Thread(target=fetcher, daemon=True, name="izle-indir"),
-           threading.Thread(target=decoder, daemon=True, name="izle-coz")]
+    ths = [threading.Thread(target=player, daemon=True, name="izle-oynat")]
     if with_boxes:
         ths.append(BoxWorker(camera.id, latest, lambda ms, b: put(json_part({"t": ms, "kutular": b})), alive,
                              name="izle-kutu"))

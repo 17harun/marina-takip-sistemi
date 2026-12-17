@@ -208,10 +208,11 @@ def camera_out(c: Camera) -> dict:
             "recording_start": c.recording_start.isoformat() if c.recording_start else None,
             "live": c.source.lower().startswith(("rtsp://", "http")), "video": f"/video/{c.id}",
             # Canlı görüntü (MJPEG): kaynak kayıt cihazıysa sunucu aktarır.
-            "live_url": f"/canli/{c.id}" if src.kind == "luxriot" else None,
+            "live_url": f"/canli/{c.id}" if src.has_live else None,
+            # Kayıt cihazı arşivi: geçmiş kare, arşiv oynatma ve tarama (doğrudan RTSP'de yok).
+            "has_live": bool(src.has_live), "has_archive": bool(src.has_archive),
             # Görüntü kaynağının ekranda gösterilen adı (kaynak adresi/parolası gönderilmez).
-            "source_title": {"luxriot": "Luxriot kayıt cihazı", "dosya": "kayıtlı video", "rtsp": "canlı akış"}
-            .get(src.kind, "bağlı değil"),
+            "source_title": src.title,
             "updated_at": c.updated_at.isoformat() if c.updated_at else None, "updated_by": c.updated_by}
 
 
@@ -238,7 +239,7 @@ def api_camera_frame(cam_id: str, an: Literal["otomatik", "simdi", "son"] = "oto
             raise HTTPException(404, "Kamera yok")
         s.expunge(c)
     tries = []
-    if an != "son" and sources.source_for(c).kind == "luxriot":
+    if an != "son" and sources.source_for(c).has_archive:
         now = datetime.now() - timedelta(seconds=20)
         tries.append(now.replace(second=now.second // 10 * 10, microsecond=0))  # 10 sn'lik önbellek adımı
     if an != "simdi" and ts is not None:
@@ -712,9 +713,9 @@ def media(rel: str, user: User = Depends(need("veri"))):
 
 @app.get("/canli/{cam_id}")
 async def live_mjpeg(cam_id: str, request: Request, user: User = Depends(need("canli"))):
-    """Canlı görüntü (MJPEG, canli.OUT_FPS kare/sn; ana sayfa kamera kartları). Luxriot akışı sunucuda
+    """Canlı görüntü (MJPEG, canli.OUT_FPS kare/sn; ana sayfa kamera kartları). Kayıt cihazının akışı sunucuda
     çözülür; diske yazılmaz. Tarayıcı sekmesi kapanınca akış biter; son izleyiciden canli.IDLE_S sn sonra
-    Luxriot bağlantısı kapanır."""
+    cihaz bağlantısı kapanır."""
     from fastapi.concurrency import run_in_threadpool
     from fastapi.responses import StreamingResponse
 
@@ -763,8 +764,10 @@ async def watch_stream(cam_id: str, request: Request, bas: datetime | None = Non
         s.expunge(c)
     if not has(user, "canli" if bas is None else "kayit"):
         raise HTTPException(403, "Bu işlem için yetkiniz yok (" + ("Canlı izleme" if bas is None else "Kayıt izleme") + ")")
-    if sources.source_for(c).kind != "luxriot":
-        raise HTTPException(404, "Bu kameranın kayıt cihazı bağlantısı yok")
+    src = sources.source_for(c)
+    if not (src.has_live if bas is None else src.has_archive):
+        raise HTTPException(404, "Bu kameranın kayıt cihazı bağlantısı yok" if bas is None
+                            else "Bu kameranın kayıt arşivi yok")
     stop = threading.Event()
     if bas is None:
         relay = canli.relay_for(c)

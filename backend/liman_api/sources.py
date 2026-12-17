@@ -8,8 +8,9 @@ Ham video hiçbir zaman saklanmaz. Sistemin görüntüye ihtiyaç duyduğu üç 
 
 Kaynak türleri (Camera.source):
   - dosya yolu        : kayıtlı video (geliştirme / test)          -> çalışır
-  - rtsp://...        : kameranın canlı akışı                       -> canlı izleme; geçmiş kare yok
-  - luxriot://<kanal> : Luxriot EVO kayıt cihazı (arşiv ~32 gün)    -> çalışır (tek kare; tarayıcıda oynatma yok)
+  - rtsp://...              : kameranın canlı akışı (adres panelde)   -> canlı izleme; geçmiş kare yok
+  - kayit://<cihaz>/<kanal> : .env'de tanımlı kayıt cihazı (Luxriot, Hikvision, Dahua, ONVIF, RTSP; bkz. kayit/)
+  - luxriot://<kanal>       : eski biçim; LUXRIOT_* ayarlı Luxriot cihazı
 
 Saat farkı: Camera.clock_offset_s = kayıt cihazı saati - bizim saat (sn). Kaynaktan kare
 istenirken etiket saatine eklenir; iki saat NTP ile eşitlense de küçük farklar burada düzeltilir.
@@ -33,7 +34,10 @@ class FrameUnavailable(Exception):
 
 class VideoSource:
     kind = "yok"
-    can_playback = False  # tarayıcıda geçmiş oynatma
+    title = "bağlı değil"   # panelde gösterilen ad
+    can_playback = False  # tarayıcıda geçmiş oynatma (dosya)
+    has_live = False      # canlı akış (kayıt cihazı ya da kamera)
+    has_archive = False   # kayıt cihazı arşivi (geçmiş kare, arşiv oynatma)
 
     def frame_at(self, ts: datetime) -> np.ndarray:  # pragma: no cover - arayüz
         raise FrameUnavailable("Görüntü kaynağı tanımlı değil")
@@ -45,6 +49,7 @@ class VideoSource:
 class FileSource(VideoSource):
     """Kayıtlı video dosyası. Kare, kayıt başlangıcına göre saniye hesabıyla bulunur."""
     kind = "dosya"
+    title = "kayıtlı video"
     can_playback = True
     _caps: dict[str, tuple] = {}
     _lock = threading.Lock()
@@ -87,6 +92,7 @@ class FileSource(VideoSource):
 
 class RtspSource(VideoSource):
     kind = "rtsp"
+    title = "canlı akış"
 
     def __init__(self, url: str) -> None:
         self.url = url
@@ -95,78 +101,42 @@ class RtspSource(VideoSource):
         raise FrameUnavailable("Kameranın canlı akışından geçmiş kare alınamaz; kayıt cihazı bağlantısı gerekli")
 
 
-class LuxriotSource(VideoSource):
-    """Luxriot EVO kayıt cihazı: luxriot://<kanal no>  (ör. luxriot://11).
+class KayitKaynagi(VideoSource):
+    """Kayıt cihazındaki bir kanal (Luxriot, Hikvision, Dahua, ONVIF, RTSP; bkz. kayit/).
 
-    Kare, o anı içeren ~23 sn'lik arşiv parçası bellekte çözülerek alınır; parça diske yazılmaz.
-    Kimlik bilgileri backend/.env'den (LUXRIOT_URL, LUXRIOT_USER, LUXRIOT_PASS) okunur; kullanıcı
-    salt okuma yetkilidir. Arşiv saklama süresi (~32 gün) dolmuş saatler için kare alınamaz; o
-    durumda çağıran taraf etiketli geçişin saklanan tek karesine düşer."""
-    kind = "luxriot"
-    _clients: dict[int, object] = {}
-    _chunks = None  # _LRU: (kanal, başlangıç ms, bitiş ms, baytlar)
-    _lock = threading.Lock()
+    Kare cihazın arşivinden alınır, diske yazılmaz. Arşivi olmayan kaynakta (doğrudan RTSP) geçiş anının
+    karesi sayım sırasında saklanır (bkz. gecis_karesi.py); burada o kare aranır."""
 
-    def __init__(self, url: str, offset_s: float = 0.0) -> None:
-        self.url, self.offset = url, offset_s
-        try:
-            self.channel = int(url.split("://", 1)[1].strip("/").split("/")[-1])
-        except ValueError:
-            self.channel = None
-
-    @classmethod
-    def _client(cls, channel: int):
-        from .luxriot import archive_client
-
-        with cls._lock:
-            c = cls._clients.get(channel)
-            if c is None:
-                c = cls._clients[channel] = archive_client(_luxriot_env(), channel)
-            return c
+    def __init__(self, kaydedici, kanal, offset_s: float = 0.0, camera_id: str | None = None) -> None:
+        self.kaydedici, self.channel, self.offset, self.camera_id = kaydedici, kanal, offset_s, camera_id
+        self.kind = kaydedici.tur
+        self.title = kaydedici.baslik
+        self.has_live, self.has_archive = kaydedici.canli_var, kaydedici.arsiv_var
 
     def frame_at(self, ts: datetime) -> np.ndarray:
-        from .luxriot import LuxriotError, iter_chunk_frames
+        from .kayit import KayitHatasi
 
-        if self.channel is None:
-            raise FrameUnavailable(f"Geçersiz Luxriot kaynağı: {self.url}")
-        if LuxriotSource._chunks is None:
-            LuxriotSource._chunks = _LRU(3)
+        if not self.has_archive:
+            from .gecis_karesi import saklanan_kare
+
+            f = saklanan_kare(self.camera_id, ts) if self.camera_id else None
+            if f is None:
+                raise FrameUnavailable("Bu kaynağın arşivi yok ve geçiş anının karesi saklanmamış")
+            return f
         target = (ts + timedelta(seconds=self.offset)).timestamp() * 1000
-        part = next((p for p in LuxriotSource._chunks._d.values()
-                     if p[0] == self.channel and p[1] <= target <= p[2]), None)
-        if part is None:
-            try:
-                got = self._client(self.channel).archive_chunk(self.channel, int(target), timeout=60)
-            except (LuxriotError, OSError, Exception) as e:  # bağlantı/kimlik hatası: kare yok
-                with LuxriotSource._lock:
-                    LuxriotSource._clients.pop(self.channel, None)  # bir sonraki istekte yeniden bağlan
-                raise FrameUnavailable(f"Kayıt cihazına ulaşılamadı: {type(e).__name__}") from e
-            if got is None or not (got[1] - 2000 <= target <= got[2] + 2000):
-                raise FrameUnavailable("Kayıt cihazında bu saat yok (arşiv süresi dolmuş olabilir)")
-            part = (self.channel, got[1], got[2], got[0])
-            LuxriotSource._chunks.put((self.channel, got[1]), part)
-        _, s0, e0, data = part
-        # Hedefe en yakın kare (zamanlar parçanın kendi zaman damgalarından; bkz. luxriot.iter_chunk_frames).
-        best, best_d = None, float("inf")
-        for ms, frame in iter_chunk_frames(data, s0, e0, between=(target - 1000, target + 1000)):
-            d = abs(ms - target)
-            if d < best_d:
-                best, best_d = frame, d
-            elif ms > target:
-                break
-        if best is None:
-            raise FrameUnavailable("Kare çözülemedi")
-        return best
+        try:
+            return self.kaydedici.kare(self.channel, target)
+        except KayitHatasi as e:
+            raise FrameUnavailable(str(e)) from e
+        except Exception as e:  # noqa: BLE001 - beklenmeyen bağlantı hatası: kare yok
+            raise FrameUnavailable(f"Kayıt cihazına ulaşılamadı: {type(e).__name__}") from e
 
 
 def _luxriot_env() -> dict:
-    import os
+    """Eski ad (geriye uyum): kayıt cihazı ayarları."""
+    from .kayit import ortam
 
-    from dotenv import dotenv_values
-
-    from .settings import ENV_FILE
-
-    return {**dotenv_values(ENV_FILE), **{k: v for k, v in os.environ.items() if k.startswith("LUXRIOT_")}}
+    return ortam()
 
 
 _starts: dict[str, tuple[float, datetime | None]] = {}
@@ -174,34 +144,39 @@ _starts: dict[str, tuple[float, datetime | None]] = {}
 
 def archive_start(camera) -> datetime | None:
     """Kayıt cihazında görüntüsü bulunan en eski an (kameranın yerel saatiyle; 10 dk önbellekli).
-    Bundan eski geçişlerin karesi artık alınamaz. Luxriot dışı kaynakta ya da cihaza ulaşılamazsa None."""
+    Bundan eski geçişlerin karesi artık alınamaz. Cihaz bunu bildirmiyorsa ya da ulaşılamazsa None."""
     import time
 
-    src = (camera.source or "").strip().lower()
-    if not src.startswith("luxriot://"):
-        return None
     hit = _starts.get(camera.id)
     if hit and time.monotonic() - hit[0] < 600:
         return hit[1]
     start = None
     try:
-        s = LuxriotSource(camera.source)
-        b = LuxriotSource._client(s.channel).boundaries(s.channel)
-        offset = float(getattr(camera, "clock_offset_s", 0.0) or 0.0)
-        # Arşivin ilk dakikaları güvenilmez (silme sürerken parça eksik olabilir): 10 dk pay.
-        start = datetime.fromtimestamp(int(b["from"]) / 1000) - timedelta(seconds=offset) + timedelta(minutes=10)
-    except Exception:  # noqa: BLE001 - cihaza ulaşılamadı: bilinmiyor
+        src = source_for(camera)
+        if isinstance(src, KayitKaynagi) and src.has_archive:
+            ms = src.kaydedici.arsiv_baslangici(src.channel)
+            if ms is not None:
+                offset = float(getattr(camera, "clock_offset_s", 0.0) or 0.0)
+                # Arşivin ilk dakikaları güvenilmez (silme sürerken parça eksik olabilir): 10 dk pay.
+                start = datetime.fromtimestamp(int(ms) / 1000) - timedelta(seconds=offset) + timedelta(minutes=10)
+    except Exception:  # noqa: BLE001 - cihaza ulaşılamadı ya da tanımlı değil: bilinmiyor
         start = None
     _starts[camera.id] = (time.monotonic(), start)
     return start
 
 
 def source_for(camera) -> VideoSource:
+    from .kayit import KayitHatasi, kaynak_coz
+
     src = (camera.source or "").strip()
     offset = float(getattr(camera, "clock_offset_s", 0.0) or 0.0)
     low = src.lower()
-    if low.startswith("luxriot://"):
-        return LuxriotSource(src, offset)
+    try:
+        hit = kaynak_coz(src)
+    except KayitHatasi:
+        return VideoSource()   # tanımsız cihaz ya da bozuk adres: bağlı değil
+    if hit is not None:
+        return KayitKaynagi(hit[0], hit[1], offset, getattr(camera, "id", None))
     if low.startswith(("rtsp://", "rtsps://")):
         return RtspSource(src)
     if not src:

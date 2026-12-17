@@ -1,4 +1,4 @@
-"""Geçiş sayımı: canlı (Luxriot canlı akışı) ve arşiv (Luxriot arşivi) için ortak motor.
+"""Geçiş sayımı: canlı (kayıt cihazının canlı akışı) ve arşiv (cihaz arşivi) için ortak motor. Cihaz erişimi kayit/.
 
     liman-api canli-sayim        Servis: paneldeki "Canlı sayım" anahtarı açık kameraları sayar
     liman-api arsiv-isle         Geçmiş kayıtları işler (geçişler panelde görünür, sorular oluşur)
@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import threading
 import time
-import uuid
 from collections import deque
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -99,15 +98,23 @@ def _cam_stamp(db, camera_id: str):
         return (c.updated_at, c.source) if c else None
 
 
-def channel_of(db, camera_id: str) -> int | None:
+def source_of(db, camera_id: str):
+    """Kameranın kayıt cihazı ve kanalı: (Kaydedici, kanal). Kayıt cihazına bağlı değilse None."""
+    from .kayit import KayitHatasi, kaynak_coz
     from .models import Camera
 
     with db.ops() as s:
         c = s.get(Camera, camera_id)
-    src = (c.source if c else "").lower()
-    if not src.startswith("luxriot://"):
+    try:
+        return kaynak_coz(c.source if c else None)
+    except KayitHatasi:
         return None
-    return int(src.split("://", 1)[1].strip("/").split("/")[-1])
+
+
+def channel_of(db, camera_id: str):
+    """Eski ad: yalnızca kanal (kayıt cihazına bağlı değilse None)."""
+    hit = source_of(db, camera_id)
+    return hit[1] if hit else None
 
 
 # ------------------------------------------------------------------ canlı zaman hizalama
@@ -162,13 +169,14 @@ def best_match(target, candidates) -> tuple[float | None, float]:
 class LiveAligner:
     """Canlı geçişlerin saatini arşivdeki aynı kareye göre düzeltir (ayrı iş parçacığı)."""
 
-    def __init__(self, db, env: dict, channel: int, camera_id: str, log: Callable[[str], None]) -> None:
+    def __init__(self, db, kaynak, camera_id: str, log: Callable[[str], None]) -> None:
         import queue
 
-        self.db, self.env, self.channel, self.camera_id, self.log = db, env, channel, camera_id, log
+        self.db, self.camera_id, self.log = db, camera_id, log
+        self.kaydedici, self.channel = kaynak
+        self.enabled = bool(self.kaydedici.arsiv_var)   # arşivsiz kaynakta hizalanacak bir şey yok
         self.q: "queue.Queue" = queue.Queue()
         self.stop = threading.Event()
-        self.client = None
         self.pending = 0
         self.th = threading.Thread(target=self._run, daemon=True, name=f"hizala-{camera_id}")
         self.th.start()
@@ -176,7 +184,7 @@ class LiveAligner:
     def add(self, passage_id: int, ts: datetime, frame=None, gray=None) -> None:
         """gray: geçiş anının align_gray kopyası (geçmişe dönük olayda o anın karesi elde yoktur).
         İkisi de yoksa hizalama yapılmaz; geçiş canlı saatiyle kalır."""
-        if gray is None and frame is None:
+        if not self.enabled or (gray is None and frame is None):
             return
         self.pending += 1
         self.q.put((time.monotonic() + ALIGN_DELAY_S, passage_id, ts, gray if gray is not None else align_gray(frame)))
@@ -203,27 +211,13 @@ class LiveAligner:
             try:
                 self._align(pid, ts, g)
             except Exception as e:  # noqa: BLE001 - hizalama yapılamazsa geçiş canlı saatiyle kalır
-                self.client = None
                 self.log(f"[{self.camera_id}] geçiş {pid} saati hizalanamadı: {e}")
             finally:
                 self.pending -= 1
 
     def _frames(self, a_ms: float, b_ms: float):
-        from .luxriot import archive_client, iter_chunk_frames
-
-        if self.client is None:
-            self.client = archive_client(self.env, self.channel)
-            self.client.login()
-        t = int(a_ms)
-        while t <= b_ms:
-            part = self.client.archive_chunk(self.channel, t)
-            if part is None:
-                return
-            data, s0, e0 = part
-            for ms, f in iter_chunk_frames(data, s0, e0, between=(a_ms, b_ms)):
-                if a_ms <= ms <= b_ms:
-                    yield ms, align_gray(f)
-            t = max(int(e0) + 1, t + 1000)
+        for ms, f in self.kaydedici.arsiv_kareleri(self.channel, a_ms, b_ms):
+            yield ms, align_gray(f)
 
     def _align(self, pid: int, ts: datetime, g) -> None:
         from .arsiv import local_to_ms, ms_to_local
@@ -283,29 +277,10 @@ class LatestFrame:
             return self.seq, self.frame, self.ts
 
 
-def open_live(env: dict, channel: int):
-    """Luxriot canlı akışını açar (cv2.VideoCapture). Bkz. canli.py."""
-    import cv2
-
-    from .luxriot import archive_client
-
-    client = archive_client(env, channel)
-    try:
-        client.login()
-        path = f"/live/{channel}/mainStream"
-        with client._lock:
-            r = client._http.request("HEAD", path, headers={"Authorization": client._digest_header("HEAD", path)})
-        if r.status_code != 204:
-            raise RuntimeError(f"canlı akış kullanılamıyor ({r.status_code})")
-        tok = str(uuid.uuid4())
-        if client.get(f"/live/{channel}/addStreamToken?stream=mainStream&token={tok}").status_code >= 400:
-            raise RuntimeError("akış tokenı alınamadı")
-        cap = cv2.VideoCapture(f"{client.url}/retrieveLiveStreamByToken?token={tok}", cv2.CAP_FFMPEG)
-        if not cap.isOpened():
-            raise RuntimeError("akış açılamadı")
-        return cap
-    finally:
-        client.close()
+def open_live(kaynak):
+    """Kayıt cihazının canlı akışını açar: kaynak = (Kaydedici, kanal)."""
+    kaydedici, kanal = kaynak
+    return kaydedici.canli_ac(kanal)
 
 
 class CameraWorker:
@@ -345,11 +320,11 @@ class CameraWorker:
             return bool(st and st.enabled)
 
     # -------------------------------------------- okuyucu
-    def _reader(self, channel: int) -> None:
+    def _reader(self, kaynak) -> None:
         backoff = 2.0
         while not self._reader_stop.is_set():
             try:
-                cap = open_live(self.env, channel)
+                cap = open_live(kaynak)
             except Exception as e:  # noqa: BLE001
                 self.latest.error = str(e)[:200]
                 time.sleep(backoff)
@@ -396,22 +371,23 @@ class CameraWorker:
                 self._state(status="kapalı", fps=0.0, detail="")
                 self.stop.wait(3)
                 continue
-            channel = channel_of(self.db, self.camera_id)
-            if channel is None:
-                self._state(status="hata", detail="kaynak Luxriot değil")
+            kaynak = source_of(self.db, self.camera_id)
+            if kaynak is None or not kaynak[0].canli_var:
+                self._state(status="hata", detail="kaynak canlı akış veren bir kayıt cihazı değil")
                 self.stop.wait(10)
                 continue
+            kaydedici, channel = kaynak
             self._reader_stop.clear()
-            reader = threading.Thread(target=self._reader, args=(channel,), daemon=True, name=f"okuyucu-{self.camera_id}")
+            reader = threading.Thread(target=self._reader, args=(kaynak,), daemon=True, name=f"okuyucu-{self.camera_id}")
             reader.start()
             camera = _camera_cfg(self.cfg, self.camera_id)
             stamp = _cam_stamp(self.db, self.camera_id)
             engine = CountingEngine(self.cfg, camera, self.process_fps, self.imgsz)
             settings = {"canli": True, "process_fps": self.process_fps, "imgsz": engine.cfg.model.imgsz,
                         "line_a": camera.line_a, "line_b": camera.line_b, "entry_order": camera.entry_order}
-            sink = DatabaseSink(self.camera_id, f"luxriot://{channel}", Path(self.cfg.model.weights).name, settings,
-                                notify=True)
-            aligner = LiveAligner(self.db, self.env, channel, self.camera_id, self.log)
+            sink = DatabaseSink(self.camera_id, kaydedici.kaynak_adresi(channel), Path(self.cfg.model.weights).name,
+                                settings, notify=True)
+            aligner = LiveAligner(self.db, kaynak, self.camera_id, self.log)
             self._state(status="bağlanıyor", detail="", run_id=sink.run_id, events=0, started_at=_now_utc(),
                         target_fps=self.process_fps)
             self.log(f"[{self.camera_id}] canlı sayım başladı (kanal {channel}, çalışma {sink.run_id})")
@@ -556,7 +532,7 @@ class ArchiveOverlap(Exception):
     pass
 
 
-def process_archive(db, cfg, camera_id: str, client, channel: int, start: datetime, end: datetime,
+def process_archive(db, cfg, camera_id: str, kaydedici, channel, start: datetime, end: datetime,
                     process_fps: float = 3.0, imgsz=960, force: bool = False,
                     log: Callable[[str], None] = print) -> dict:
     """Arşivdeki [start, end) aralığını sayar; geçişler veritabanına yazılır (yeni bir çalışma olarak)."""
@@ -576,11 +552,11 @@ def process_archive(db, cfg, camera_id: str, client, channel: int, start: dateti
     settings = {"arsiv": True, "baslangic": start.isoformat(), "bitis": end.isoformat(), "process_fps": process_fps,
                 "imgsz": engine.cfg.model.imgsz, "line_a": camera.line_a, "line_b": camera.line_b,
                 "entry_order": camera.entry_order}
-    sink = DatabaseSink(camera_id, f"luxriot://{channel}", Path(cfg.model.weights).name, settings)
+    sink = DatabaseSink(camera_id, kaydedici.kaynak_adresi(channel), Path(cfg.model.weights).name, settings)
     stats: dict = {"kare": 0, "gecis": 0}
     wall, last = time.monotonic(), time.monotonic()
     try:
-        for ts, frame in iter_archive_frames(client, channel, start, end, process_fps, stats):
+        for ts, frame in iter_archive_frames(kaydedici, channel, start, end, process_fps, stats):
             evs, _ = engine.process((ts - start).total_seconds(), frame)
             stats["kare"] += 1
             for ev in evs:

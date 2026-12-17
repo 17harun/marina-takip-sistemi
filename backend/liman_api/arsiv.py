@@ -1,4 +1,4 @@
-"""Kayıt cihazı (Luxriot) arşivinden tür sınıflandırıcı için örnek toplama.
+"""Kayıt cihazı arşivinden (bkz. kayit/) tür sınıflandırıcı için örnek toplama.
 
 Akış (ham video hiçbir zaman diske yazılmaz):
   1. Arşiv ~23 sn'lik MP4 parçaları halinde bellekte alınır ve çözülür.
@@ -134,34 +134,22 @@ def ms_to_local(ms: int) -> datetime:
     return datetime.fromtimestamp(ms / 1000)
 
 
-def iter_archive_frames(client, channel_id: int, start: datetime, end: datetime, sample_fps: float,
+def iter_archive_frames(kaydedici, channel_id, start: datetime, end: datetime, sample_fps: float,
                         stats: dict) -> Iterator[tuple[datetime, np.ndarray]]:
-    """[start, end) aralığından saniyede sample_fps kare (yerel saat, BGR kare)."""
-    from .luxriot import iter_chunk_frames
+    """[start, end) aralığından saniyede sample_fps kare (yerel saat, BGR kare).
+    kaydedici: kayit.Kaydedici; eski çağrılar için Luxriot istemcisi (archive_chunk/next_frame_time) de olur."""
+    if not hasattr(kaydedici, "arsiv_kareleri"):
+        from .kayit.luxriot_surucu import LuxriotKaydedici
 
-    end_ms, step = local_to_ms(end), 1000.0 / sample_fps
-    t, next_ms, last_ms = local_to_ms(start), float(local_to_ms(start)), -1
-    while t < end_ms:
-        part = client.archive_chunk(channel_id, t)
-        if part is None:
-            nf = client.next_frame_time(channel_id, t)
-            if nf is None or nf >= end_ms:
-                break
-            stats["bosluk_sn"] = stats.get("bosluk_sn", 0) + (nf - t) / 1000
-            t, next_ms = nf, max(next_ms, nf)
-            continue
-        data, s0, e0 = part
-        stats["indirilen_mb"] = round(stats.get("indirilen_mb", 0) + len(data) / 1e6, 1)
-        stats["parca"] = stats.get("parca", 0) + 1
-        # Zamanlar parçanın kendi zaman damgalarından (bkz. luxriot.iter_chunk_frames).
-        def want(ms):
-            return next_ms <= ms < end_ms and ms > last_ms
-
-        for ms, frame in iter_chunk_frames(data, s0, e0, want=want, between=(next_ms, end_ms)):
-            last_ms, next_ms = ms, next_ms + step * max(1, math.floor((ms - next_ms) / step) + 1)
-            yield ms_to_local(int(ms)), frame
-        del data
-        t = max(e0 + 1, t + 1000)
+        client, lux = kaydedici, LuxriotKaydedici("_istemci", {})
+        lux._istemci = lambda kanal: client   # verilen istemciyi kullan
+        kaydedici = lux
+        uzun = False
+    else:
+        uzun = True
+    for ms, frame in kaydedici.arsiv_kareleri(channel_id, local_to_ms(start), local_to_ms(end), 1000.0 / sample_fps,
+                                              istatistik=stats, uzun=uzun):
+        yield ms_to_local(int(ms)), frame
 
 
 # ------------------------------------------------------------------ tarama
@@ -170,7 +158,7 @@ class OverlapError(Exception):
     pass
 
 
-def scan(db: Databases, cfg, camera_id: str, client, channel_id: int, start: datetime, end: datetime,
+def scan(db: Databases, cfg, camera_id: str, client, channel_id, start: datetime, end: datetime,
          params: ScanParams | None = None, username: str = "komut", force: bool = False,
          log: Callable[[str], None] = print) -> dict:
     import cv2

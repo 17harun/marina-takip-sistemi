@@ -27,13 +27,12 @@ MIN_LINE_PX = 20  # çizginin en kısa boyu (tam kare pikseli)
 
 
 def _luxriot_channels() -> list[dict]:
-    from .luxriot import LuxriotClient, LuxriotError
+    from .kayit import KayitHatasi, kaydedici_al
 
     try:
-        with LuxriotClient.from_env(sources._luxriot_env()) as c:
-            return [{"id": int(ch["id"]), "title": ch.get("title") or f"Kanal {ch['id']}"} for ch in c.channels()]
-    except (LuxriotError, OSError, KeyError, ValueError) as e:
-        raise HTTPException(503, f"Kayıt cihazına ulaşılamadı: {e}") from e
+        return [{"id": int(ch["id"]), "title": ch["ad"]} for ch in kaydedici_al("luxriot").kanallar()]
+    except KayitHatasi as e:
+        raise HTTPException(503, str(e)) from e
     except Exception as e:  # noqa: BLE001 - httpx bağlantı hataları vb.
         raise HTTPException(503, f"Kayıt cihazına ulaşılamadı: {e}") from e
 
