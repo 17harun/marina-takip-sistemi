@@ -111,3 +111,9 @@ ve kameranın `entry_order` değeri `AB` ise giriş sayılır; ters sıra çık�
 `vision/src/liman_vision/line_crossing.py` dosyasının başındaki açıklamadadır.
 
 Kapsam dışı: tekne kimliği, isim, plaka veya RFID tanıma.
+
+## Lisans
+
+GNU Affero General Public License v3.0 (AGPL-3.0); metin [LICENSE](LICENSE) dosyasında.
+Tespit için kullanılan Ultralytics YOLO da AGPL-3.0 lisanslıdır. Sistemi değiştirip ağ üzerinden
+başkalarına sunan, değiştirdiği kaynak kodu da aynı lisansla paylaşmalıdır.
